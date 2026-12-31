@@ -44,34 +44,21 @@ POSIX shell for bootstrap and checks, SQL for storage, YAML for CI, or a narrow
 binding to a necessary native library. Any substantial exception requires a
 separately reviewed decision before implementation.
 
-## Verification today
+## Verification
 
-Only the toolchain is available. Start at the worktree root on Linux x86-64-v3
-with glibc 2.27+ and the [installation prerequisites](docs/toolchain.md).
+Follow the [native verification contract](docs/verification.md) from the worktree
+root. After `timeout 240 scripts/bootstrap`, `timeout 300 scripts/verify` checks,
+lints, runs native Blood tests, builds `build/bloodorbi` and checks the CLI.
 Use [blood.pin](blood.pin) and the local launcher, never a compiler from `PATH`
-or a self-update. Read the pinned compiler’s guides for current syntax and
-standard-library signatures before writing Blood; do not rely on memory.
+or a self-update. Stop on a digest mismatch; never change the pin to fit a
+download. Keep `.tools/` and `build/` untracked. Before writing Blood, read the
+pinned guides for current syntax and standard-library signatures:
 
 ```sh
-sh -n scripts/bootstrap
-sh -n scripts/blood
-timeout 240 scripts/bootstrap
-timeout 15 scripts/blood --version
-timeout 15 scripts/blood --help
 timeout 15 scripts/blood guide list
 timeout 15 scripts/blood guide language
 timeout 15 scripts/blood guide std
-timeout 180 scripts/smoke
-git diff --check
-git status --porcelain
 ```
-
-Expect the pinned version, `Offline toolchain smoke passed` and clean status on
-a fresh checkout. For `Run scripts/bootstrap first`, run the bootstrap above.
-Stop on a digest mismatch; follow the installation guide, never change the pin
-to fit a download. Keep the verified cache in `.tools/` and output in `build/`,
-both untracked. Nothing here builds or links an application. When the first program
-lands, update this section in that change with its verified build and test commands.
 
 ## Evidence for every change
 

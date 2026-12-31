@@ -1,0 +1,29 @@
+namespace bloodorbi
+
+test "both version forms identify BloodOrbi" {
+    for arg in ["version", "--version"] {
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.Test.push_arg(arg)
+            assert main()? == 0
+            assert std.sys.Stdio.Capture.stdout_text()? == "bloodorbi 0.1.0-dev\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    }
+}
+
+test "no arguments shows usage" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert main()? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Usage: bloodorbi version | --version\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "unknown command reports usage on stderr" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("bogus")
+        assert main()? == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "Unknown command. Usage: bloodorbi version | --version\n"
+    }
+}

@@ -1,0 +1,15 @@
+namespace bloodorbi
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let usage = "Usage: bloodorbi version | --version"
+    if args.is_empty() {
+        std.sys.Stdio.write_out("$usage\n")?
+    } else if args.len() == 1 && (args[0] == "version" || args[0] == "--version") {
+        std.sys.Stdio.write_out("bloodorbi 0.1.0-dev\n")?
+    } else {
+        std.sys.Stdio.eprintln("Unknown command. $usage")
+        return 2
+    }
+    0
+}

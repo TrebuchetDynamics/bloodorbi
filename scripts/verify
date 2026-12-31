@@ -1,0 +1,57 @@
+#!/bin/sh
+# Drive the pinned compiler and observe the release process, not a CLI wrapper.
+set -eu
+CDPATH='' cd -P "$(dirname "$0")/.."
+linker=$(timeout 5 ld.lld --version)
+case $linker in
+    *'LLD '*) echo "$linker" ;;
+    *) echo 'Need LLVM LLD: check ld.lld on PATH' >&2; exit 1 ;;
+esac
+
+mkdir -p build
+export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
+(
+    cd bloodorbi
+    timeout 30 ../scripts/blood --frozen pkg fetch --offline
+    timeout 60 ../scripts/blood --frozen check --offline
+    timeout 60 ../scripts/blood --frozen lint
+    timeout 120 ../scripts/blood --frozen test --offline --engine native
+    timeout 180 ../scripts/blood --frozen build --offline --release -o ../build/bloodorbi
+)
+kind=$(file build/bloodorbi)
+echo "$kind"
+case $kind in
+    *'ELF 64-bit'*'executable, x86-64'*) ;;
+    *) echo 'Expected a native x86-64 executable' >&2; exit 1 ;;
+esac
+
+work=$(mktemp -d "$PWD/build/smoke.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+smoke() {
+    expected=$1; shift
+    mkdir "$work/home"
+    status=0
+    timeout 10 env -i -C "$work/home" HOME="$work/home" PATH=/usr/bin:/bin \
+        strace -f -qq -e signal=none -e trace=%net -e inject=%net:error=EPERM \
+        -o "$work/network" "$PWD/build/bloodorbi" "$@" >"$work/out" 2>"$work/err" || status=$?
+    echo "bloodorbi${*:+ $*} (exit $status)"
+    cat "$work/out"
+    cat "$work/err" >&2
+    test -f "$work/network" && test ! -s "$work/network" || {
+        echo 'Missing trace or attempted network access' >&2; exit 1
+    }
+    rmdir "$work/home"
+    test "$status" = "$expected" || { echo "Expected exit $expected" >&2; exit 1; }
+    if [ "$expected" = 0 ]; then
+        test -s "$work/out" && test ! -s "$work/err" || { echo 'Expected stdout only' >&2; exit 1; }
+    else
+        test -s "$work/err" && test ! -s "$work/out" || { echo 'Expected stderr only' >&2; exit 1; }
+    fi
+}
+smoke 0 version
+mv "$work/out" "$work/version"
+smoke 0 --version
+cmp "$work/version" "$work/out"
+smoke 0
+smoke 2 bogus
+echo 'Native CLI smoke passed (empty homes, no network calls)'
