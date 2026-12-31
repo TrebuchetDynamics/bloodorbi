@@ -1,0 +1,6 @@
+Package {
+    name: "process-probe"
+    entry: "bloodorbi.probe.main"
+    caps: [.Process, .Fs, .Env, .Clock, .Stdio]
+    ffi: Ffi { symbols: ["pidfd_open", "pidfd_send_signal", "close"] }
+}
