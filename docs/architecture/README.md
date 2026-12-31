@@ -57,6 +57,9 @@ separate explicit operator authorization can permit transfer. No handover here.
 
 ## Where calls stop
 
+Before authorizing work, check the [threat model and minimum execution matrix](threat-model.md).
+Refuse the real profile if any required boundary lacks independent evidence.
+
 Use direct typed calls for trusted orchestration, pure decisions, receipt
 checks and private local storage. This keeps a single transaction owner and
 avoids distributed state. A bad in-process dependency shares memory and
