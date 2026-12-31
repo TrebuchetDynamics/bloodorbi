@@ -1,0 +1,105 @@
+# Verify the native BloodOrbi CLI
+
+Start at a clean checkout on Linux x86-64-v3 with glibc 2.27+ and the
+[bootstrap prerequisites](toolchain.md). For linking and process checks use
+GNU binutils, genuine LLVM `ld.lld` first on `PATH`, `file`, `cmp` and `strace`
+with permission to trace your own children. On Ubuntu 24.04 the additional
+packages are `binutils lld file diffutils strace`. No provider, credentials,
+previous executable or display is needed.
+
+## Clean run
+
+Run this block at the final head. Both status listings must be empty. The
+[Ubuntu PR job](../.github/workflows/toolchain.yml) checks out the PR head and
+uses the same [application check](../scripts/verify) after bootstrap.
+
+```sh
+set -eu
+git rev-parse HEAD
+git status --porcelain
+sh -n scripts/bootstrap
+sh -n scripts/blood
+sh -n scripts/verify
+timeout 240 scripts/bootstrap
+timeout 15 scripts/blood --version
+timeout 15 scripts/blood --help
+timeout 15 scripts/blood --help-all
+timeout 180 scripts/smoke
+timeout 300 scripts/verify
+git diff --check
+git status --porcelain
+```
+
+Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
+three native tests executed and passed (none skipped or refused), an ELF
+64-bit x86-64 executable and `Native CLI smoke passed`. The tests call `main`
+with Blood's test argument and capture layers. The shell only drives tools and
+checks the real process boundary; YAML provisions the Ubuntu job. Test verdict
+reuse is disabled. A cached verdict or a build alone is not a test run.
+
+## What `scripts/verify` runs
+
+The standalone [package](../bloodorbi/package.blood) lives below the root
+because Blood rejects a cache inside its package directory. The launcher keeps
+its verified installation and cache in the sibling `.tools/`. Only the bundled
+standard library is needed; [package.lock](../bloodorbi/package.lock) freezes
+an empty dependency set. The pin has no `fmt` verb; use `lint` without `--fix`.
+To reproduce the compiler stages or rebuild offline with the verified cache:
+
+```sh
+(
+    set -eu
+    mkdir -p build
+    export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
+    cd bloodorbi
+    timeout 30 ../scripts/blood --frozen pkg fetch --offline
+    timeout 60 ../scripts/blood --frozen check --offline
+    timeout 60 ../scripts/blood --frozen lint
+    timeout 120 ../scripts/blood --frozen test --offline --engine native
+    timeout 180 ../scripts/blood --frozen build --offline --release -o ../build/bloodorbi
+)
+file build/bloodorbi
+```
+
+The smoke stage runs these commands with `env -i`, only `PATH=/usr/bin:/bin`
+and a fresh empty `HOME` also used as the working directory. It follows children
+with `strace`, forces network syscalls to fail with `EPERM`, requires an empty
+network trace and removes each home with `rmdir` (fails if nonempty).
+
+| Command | Exit | Only output |
+| --- | ---: | --- |
+| `build/bloodorbi version` | 0 | stdout: `bloodorbi 0.1.0-dev` |
+| `build/bloodorbi --version` | 0 | stdout: `bloodorbi 0.1.0-dev` |
+| `build/bloodorbi` | 0 | stdout: `Usage: bloodorbi version \| --version` |
+| `build/bloodorbi bogus` | 2 | stderr: `Unknown command. Usage: bloodorbi version \| --version` |
+
+Use `version` instead of `bogus` to recover. These cases preserve the identity,
+help and error examples for a future OBCS A / version comparison, not a
+conformance result.
+
+## Diagnose a failure
+
+- **Toolchain or environment:** a missing cache, digest mismatch, unsupported
+  dependency, missing linker or unavailable tracer blocks verification. Follow
+  [installation recovery](toolchain.md#failures-and-rollback); never change the
+  pin to match a download. `ld.lld --version` must report LLVM LLD, not GNU ld.
+- **Compile error:** a rejected load, type or ownership diagnostic identifies
+  the source location. Fix that before interpreting any test totals.
+- **Application test:** a native assertion names the case and source line and
+  reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
+
+To prove failure propagation after bootstrap, run this separate negative
+control. Expect exit **1**, `2 != 0`, two passed and one failed, before the
+release build. Only the disposable copy is changed and discarded.
+
+```sh
+(
+    set -eu
+    mkdir -p .orbi
+    trial=$(mktemp -d .orbi/assertion.XXXXXX)
+    trap 'rm -rf "$trial"' EXIT
+    cp -R scripts blood.pin bloodorbi .tools "$trial/"
+    sed -i 's/assert main()? == 2/assert main()? == 0/' "$trial/bloodorbi/main_tests.blood"
+    (cd "$trial" && timeout 300 scripts/verify)
+)
+```
