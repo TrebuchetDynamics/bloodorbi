@@ -37,6 +37,10 @@ Escape Velocity qualification and separate, explicit operator authorization.
 
 ## Construction
 
+Before adding a module or connecting an engine, follow the
+[native ownership and trust boundaries](docs/architecture/README.md).
+Keep the candidate separate from both the live controller and the OBCS evaluator.
+
 Write product logic, tests and OBCS checks in Blood. Keep the predecessor separate
 as a behavioral reference, not a runtime or source of drafts. Do not introduce a
 second application runtime. Document why each non-Blood boundary is needed: minimal
