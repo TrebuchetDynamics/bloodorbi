@@ -47,7 +47,10 @@ Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
 [main_tests.blood](../../obcs/main_tests.blood) checks the wire contract.
 [registry.blood](../../obcs/registry.blood) indexes the [local inventory](../obcs/inventory.md);
 [registry_tests.blood](../../obcs/registry_tests.blood) checks coverage and history.
-It must build without `bloodorbi/` present. Evaluation remains planned.
+[results.blood](../../obcs/results.blood) records independent synthetic
+[attempt outcomes](../obcs/results.md); [results_tests.blood](../../obcs/results_tests.blood)
+exercises the ledger without an adapter. It must build without `bloodorbi/`
+present. Live evaluation remains planned.
 Exchange versioned public data and
 invoke the artifact as a black box in isolation. Neither build links the
 other, even for domain types or expected results. An independent evaluator
@@ -192,7 +195,9 @@ obcs/main_tests.blood
 obcs/package.blood
 obcs/package.lock
 obcs/registry.blood
-obcs/registry_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
+obcs/registry_tests.blood
+obcs/results.blood
+obcs/results_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
 }
 inventory
 check() {
@@ -228,6 +233,12 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
+  mv obcs/results.blood held
+  git add -u obcs
+  if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
+  mv held obcs/results.blood
+  git add obcs/results.blood
+  inventory
   for package in bloodorbi obcs; do
     touch "$package/unlisted.blood"
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -243,7 +254,8 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 including two `Recheck the package inventory` messages,
+Expect exit 0 including three `Recheck the package inventory` messages
+(missing ledger, extra application file, extra suite file),
 `Rejected: opencode -> scheduling` and `Rejected: missing policy` (each
 modified copy fails with status 1 and is discarded). Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;

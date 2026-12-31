@@ -41,13 +41,15 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, fourteen native tests passed, deliberate refusals for a missing prior,
+findings, 28 native tests passed (eight reader, six registry, 14 result ledger;
+none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`. The inventory smoke checks 69 empty-set gaps,
 67 gaps with two synthetic bindings and rejection of missing, linked, swapped,
 oversized, unexpected or unpinned inputs, then `OBCS inventory smoke passed`.
 See the [v1 authoring guide](obcs/scenarios.md) and [inventory guide](obcs/inventory.md)
-for recovery. To run only the native suite vectors after bootstrap:
+for recovery, and the [result precedence table](obcs/results.md) for ledger controls.
+To run only the native suite vectors after bootstrap:
 
 ```sh
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native)

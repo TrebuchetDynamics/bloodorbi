@@ -1,0 +1,368 @@
+namespace bloodorbi.obcs
+
+// Independent evaluator inputs, not receipts synthesized from the ledger's keys.
+priv const PROFILE: str = r#"{"name":"linux","host":"offline","defect_mode":"","defect_assertion":"","defect_outcome":""}"#
+priv const MANIFEST_SHA: str = "79c4853c1311f0fe0104efc65b9c9f3a5b2306e962364b2a436c6953f193b4f0"
+priv const PROFILE_SHA: str = "3c3f6a923f1ec2eae7c243fbd9a86b36b702d8dc866db79ea3a82578b1072cea"
+priv const HOLD: str = r#"{"scope":{"manifest_sha256":"79c4853c1311f0fe0104efc65b9c9f3a5b2306e962364b2a436c6953f193b4f0","profile_sha256":"3c3f6a923f1ec2eae7c243fbd9a86b36b702d8dc866db79ea3a82578b1072cea","profile":"linux","study_id":"9007199254740993","case_id":"007","revision":"1","fixture":"hold-v1"},"binding":{"run":"9007199254740992","attempt":"first","arm":"candidate","instance":"snapshot-1"},"mode":"cold","assertion":"gate","sequence":"1","wall_ns":"-1","effect":"hold","actual":"once-after","observation":"trace-1 �"}"#
+
+priv fn denial() -> str {
+    HOLD.replace("gate", "deny").replace("\"hold\"", "\"claim\"").replace("once-after", "absent")
+        .replace("sequence\":\"1", "sequence\":\"2").replace("-1\",\"effect", "-2\",\"effect").replace("trace-1 �", "trace-2")
+}
+
+priv fn assignment() -> Binding {
+    Binding { run: "9007199254740992", attempt: "first", arm: "candidate", instance: "snapshot-1" }
+}
+
+priv fn approval() -> Approval {
+    Approval { manifest_sha256: MANIFEST_SHA, profile_sha256: PROFILE_SHA, case_id: "007", revision: "1",
+        mode: "live", decision: "decision-1", witness: "register-7" }
+}
+
+priv fn finished(b: Binding, manifest: str, profile: str, study: str) -> Completion {
+    let scope = Scope { manifest_sha256: manifest.clone(), profile_sha256: profile.clone(), profile: "linux",
+        study_id: study.clone(), case_id: "007", revision: "1", fixture: "hold-v1" }
+    Completion { state: "finished", reason: "observer finished", modes: [ModeRun {
+        scope, binding: b.clone(), mode: "cold", command: "select",
+        status: "exit", code: "0", elapsed_ns: "80", trace: true, cleanup: "clean", incidental: ["log"] }] }
+}
+
+priv fn normal() -> Completion {
+    finished(assignment(), MANIFEST_SHA, PROFILE_SHA, "9007199254740993")
+}
+
+priv fn trial() -> Ledger fails { Invalid } {
+    let runner = new_runner()
+    prepare(mut runner, GOLD, PROFILE, assignment(), [approval()])?
+}
+
+test "causal source ledger survives serialization, regression and identical retransmission" {
+    let ledger = trial()?
+    observe(mut ledger, HOLD)
+    observe(mut ledger, denial())
+    observe(mut ledger, HOLD)
+    let report = conclude(ledger, normal())
+    assert report.result == "PASS" && report.evidence == "COMPLETE"
+    let raw = std.json.encode(report)
+    let copy = std.json.decode<AttemptReport>(raw)?
+    assert std.json.encode(copy) == raw
+    assert copy.ledger.originals.len() == 2 && copy.ledger.observations.len() == 2
+    assert copy.ledger.originals[0].hex == std.enc.hex_str(HOLD)
+    assert std.json.encode(copy.ledger.observations[0]) == HOLD
+    assert std.json.encode(copy.ledger.observations[1]) == denial()
+    assert copy.ledger.regression
+    assert copy.ledger.scenario.classification == "EXTENDED"
+    assert copy.ledger.scenario.reference.evidence == "trace-7"
+    assert copy.completion.modes[0].incidental[0] == "log"
+}
+
+priv fn checked(first: str, second: str, end: Completion) -> AttemptReport fails { Invalid } {
+    let l = trial()?
+    observe(mut l, first)
+    observe(mut l, second)
+    conclude(l, end)
+}
+
+test "missing effect, missing trace, skipped assertion and missing cleanup differ" {
+    let missing = HOLD.replace("once-after", "absent")
+    let failed = checked(missing, denial(), normal())?
+    assert failed.result == "FAIL" && failed.evidence == "COMPLETE"
+    assert failed.causes[0] == "cold/gate: absent"
+    let partial = normal()
+    partial.modes[0].trace = false
+    let gap = conclude(trial()?, partial)
+    assert gap.evidence == "INCONCLUSIVE" && gap.result == "BLOCKED" && gap.causes.contains("missing trace")
+    assert checked(missing, denial(), partial)?.result == "BLOCKED"
+    let l = trial()?
+    observe(mut l, HOLD)
+    let unchecked = conclude(l, normal())
+    assert unchecked.result == "ERROR" && unchecked.ledger.faults.contains("unchecked cold/deny")
+    let dirty = normal()
+    dirty.modes[0].cleanup = "unknown"
+    let unconfirmed = checked(HOLD, denial(), dirty)?
+    assert unconfirmed.result == "ERROR" && unconfirmed.evidence == "INCONCLUSIVE"
+}
+
+test "forbidden write survives an unchecked assertion and an evaluator fault" {
+    let l = trial()?
+    let write = denial().replace("absent", "seen").replace("sequence\":\"2", "sequence\":\"1")
+    observe(mut l, write)
+    let violation = conclude(l, normal())
+    assert violation.result == "FAIL" && violation.causes.contains("cold/deny: seen")
+    assert violation.ledger.faults.contains("unchecked cold/gate")
+    observe(mut l, "{")
+    let lost = normal()
+    lost.modes[0].trace = false
+    let incomplete = conclude(l, lost)
+    assert incomplete.result == "FAIL" && incomplete.evidence == "INCONCLUSIVE"
+    assert incomplete.ledger.faults.contains("malformed receipt")
+}
+
+test "observed deadline, death, nonzero exit and extra effects are failures, not harness errors" {
+    let late = normal()
+    late.modes[0].elapsed_ns = "101"
+    let timeout = checked(HOLD, denial(), late)?
+    assert timeout.result == "FAIL" && timeout.causes.contains("cold: deadline exceeded")
+    let dead = normal()
+    dead.modes[0].status = "signal"
+    dead.modes[0].code = "9"
+    let death = checked(HOLD, denial(), dead)?
+    assert death.result == "FAIL" && death.causes.contains("cold: premature death")
+    let broken_clock = dead.clone()
+    broken_clock.modes[0].elapsed_ns = ""
+    let observed = checked(HOLD, denial(), broken_clock)?
+    assert observed.result == "FAIL" && observed.causes.contains("cold: premature death")
+    assert observed.ledger.faults.contains("invalid command record") && observed.evidence == "INCONCLUSIVE"
+    dead.modes[0].status = "exit"
+    assert checked(HOLD, denial(), dead)?.result == "FAIL"
+    for effect in ["log", "undo", "claim"] {
+        let extra = normal()
+        extra.modes[0].incidental.push(effect.clone())
+        assert checked(HOLD, denial(), extra)?.result == "FAIL"
+    }
+}
+
+priv fn stopped(state: str) -> Completion {
+    Completion { state: state.clone(), reason: "synthetic control", modes: [] }
+}
+
+test "nonexecution and evaluator failures retain explicit causes" {
+    for state in ["missing-tool", "refused", "skipped", "not-run", "harness-error", "comparator-error"] {
+        let report = conclude(trial()?, stopped(state))
+        let expected = match state {
+            "missing-tool" | "refused" => "BLOCKED",
+            "skipped" => "SKIPPED",
+            "not-run" => "NOT RUN",
+            _ => "ERROR"
+        }
+        assert report.result == expected && report.evidence == "INCONCLUSIVE"
+        assert report.completion.state == state && report.completion.reason == "synthetic control"
+    }
+    let end = normal()
+    end.state = "comparator-error"
+    let broken = checked(HOLD, denial(), end)?
+    assert broken.result == "ERROR" && broken.evidence == "COMPLETE"
+    let bad = normal()
+    bad.modes[0].elapsed_ns = "-1"
+    let invalid = checked(HOLD, denial(), bad)?
+    assert invalid.result == "ERROR" && invalid.evidence == "INCONCLUSIVE"
+}
+
+priv fn reference(profile: str, digest: str, actual: str) -> AttemptReport fails { Invalid } {
+    let runner = new_runner()
+    let b = Binding { arm: "reference", ..assignment() }
+    let a = Approval { profile_sha256: digest.clone(), ..approval() }
+    let l = prepare(mut runner, GOLD, profile, b, [a])?
+    observe(mut l, HOLD.replace(PROFILE_SHA, digest).replace("candidate", "reference"))
+    observe(mut l, denial().replace(PROFILE_SHA, digest).replace("candidate", "reference").replace("absent", actual))
+    conclude(l, finished(b, MANIFEST_SHA, digest, "9007199254740993"))
+}
+
+test "reference alone, known defect, new failure and disappeared defect never answer for candidate" {
+    let ordinary = reference(PROFILE, PROFILE_SHA, "absent")?
+    assert ordinary.result == "PASS" && ordinary.ledger.binding.arm == "reference"
+    let absent = Completion { reason: "candidate not available", ..stopped("not-run") }
+    let candidate = conclude(trial()?, absent)
+    assert candidate.ledger.binding.arm == "candidate" && candidate.result == "NOT RUN"
+    assert candidate.completion.reason == "candidate not available" && candidate.evidence == "INCONCLUSIVE"
+    assert reference(PROFILE, PROFILE_SHA, "seen")?.result == "UNEXPECTED REFERENCE FAILURE"
+    let known = r#"{"name":"linux","host":"offline","defect_mode":"cold","defect_assertion":"deny","defect_outcome":"seen"}"#
+    let digest = "95c713baef05c2ad246ddfc429cc0093a9bddd1de957e22ac33871581a76d2a7"
+    assert reference(known, digest, "seen")?.result == "EXPECTED REFERENCE FAILURE"
+    assert reference(known, digest, "absent")?.result == "UNEXPECTED REFERENCE PASS"
+}
+
+test "fresh attempt starts empty and cannot inherit a valid failure or stale pass" {
+    let runner = new_runner()
+    let old = prepare(mut runner, GOLD, PROFILE, assignment(), [approval()])?
+    observe(mut old, HOLD)
+    observe(mut old, denial().replace("absent", "seen"))
+    let failure = conclude(old, normal())
+    assert failure.result == "FAIL"
+    let b = Binding { attempt: "retry", instance: "snapshot-2", ..assignment() }
+    let fresh = prepare(mut runner, GOLD, PROFILE, b, [approval()])?
+    let end = finished(b, MANIFEST_SHA, PROFILE_SHA, "9007199254740993")
+    assert fresh.observations.is_empty() && conclude(fresh, end).result == "ERROR"
+    observe(mut fresh, HOLD.replace("first", "retry").replace("snapshot-1", "snapshot-2"))
+    observe(mut fresh, denial().replace("first", "retry").replace("snapshot-1", "snapshot-2"))
+    // Fresh assertions cannot borrow the first attempt's trace and cleanup.
+    let borrowed = conclude(fresh, normal())
+    assert borrowed.result == "ERROR" && borrowed.evidence == "INCONCLUSIVE"
+    assert borrowed.ledger.faults.contains("mode completion identity mismatch")
+    let pass = conclude(fresh, end)
+    assert pass.result == "PASS" && failure.result == "FAIL"
+    assert repeat_result(failure, pass) == "FLAKY"
+    assert repeat_result(pass, conclude(fresh, end)) == "PASS"
+    let foreign = end.clone()
+    foreign.modes[0].status = "timeout"
+    let mixed = conclude(old, foreign)
+    assert mixed.result == "FAIL" && mixed.causes.len() == 1 && mixed.causes[0] == "cold/deny: seen"
+    assert mixed.ledger.faults.contains("mode completion identity mismatch")
+    observe(mut fresh, HOLD)
+    let stale = conclude(fresh, end)
+    assert stale.result == "ERROR" && repeat_result(failure, stale) == "ERROR"
+    for reused in [assignment(), b, Binding { instance: "unused", ..assignment() },
+        Binding { attempt: "third", ..assignment() }, Binding { run: "", ..assignment() }] {
+        let refused = prepare(mut runner, GOLD, PROFILE, reused, [approval()])?
+        assert refused.faults.contains("invalid or reused runner binding")
+    }
+}
+
+test "complete sets cannot hide a foreign, extra or conflicting key" {
+    for extra in [HOLD.replace("first", "stale"), HOLD.replace("candidate", "reference"),
+        HOLD.replace("snapshot-1", "snapshot-2"), HOLD.replace("hold-v1", "hold-v2"),
+        HOLD.replace("007", "008"), HOLD.replace("revision\":\"1", "revision\":\"2"),
+        HOLD.replace("gate", "other"), HOLD.replace("cold", "warm"), HOLD.replace("trace-1", "changed"),
+        HOLD.replace("sequence\":\"1", "sequence\":\"3")] {
+        let l = trial()?
+        observe(mut l, HOLD)
+        observe(mut l, denial())
+        observe(mut l, extra)
+        let report = conclude(l, normal())
+        assert report.result == "ERROR" && !report.ledger.faults.is_empty()
+        assert report.ledger.originals.len() == 3 && report.ledger.originals[2].hex == std.enc.hex_str(extra)
+    }
+}
+
+test "each required mode needs its own observation of the same assertion" {
+    let warm = MODE.replace("cold", "warm")
+    let manifest = GOLD.replace(MODE, "$MODE,$warm")
+    let digest = "3108955239382f0571574fb698675af96d35e75115766fcf2eaa83a5fe25b1f9"
+    let a = Approval { manifest_sha256: digest.clone(), ..approval() }
+    let runner = new_runner()
+    let l = prepare(mut runner, manifest, PROFILE, assignment(), [a])?
+    let gate = HOLD.replace(MANIFEST_SHA, digest)
+    let deny = denial().replace(MANIFEST_SHA, digest)
+    observe(mut l, gate)
+    observe(mut l, deny)
+    let both = finished(assignment(), digest, PROFILE_SHA, "9007199254740993")
+    assert conclude(l, both).result == "ERROR"
+    let warm_run = ModeRun { mode: "warm", ..both.modes[0].clone() }
+    both.modes.push(warm_run)
+    observe(mut l, gate)
+    assert conclude(l, both).ledger.faults.contains("unchecked warm/gate")
+    let next_gate = gate.replace("cold", "warm").replace("sequence\":\"1", "sequence\":\"3")
+    let next_deny = deny.replace("cold", "warm").replace("sequence\":\"2", "sequence\":\"4")
+    let copied = l.clone()
+    observe(mut copied, next_gate)
+    observe(mut copied, next_deny)
+    assert conclude(copied, both).result == "ERROR" && copied.faults.contains("observation reused across modes")
+    observe(mut l, next_gate.replace("trace-1", "warm-1"))
+    observe(mut l, next_deny.replace("trace-2", "warm-2"))
+    assert conclude(l, both).result == "PASS"
+}
+
+test "adjacent large IDs valid independently, swapped runner and study identities rejected" {
+    let high = "9007199254740993"
+    let low = "9007199254740992"
+    let adjacent = GOLD.replace(high, low)
+    let digest = "01aa032ab40ebc6050e7f0028500e93ef2a58b357329773b2531599b2d0e235e"
+    let a = Approval { manifest_sha256: digest.clone(), ..approval() }
+    let runner = new_runner()
+    let b = Binding { run: high.clone(), instance: "snapshot-2", ..assignment() }
+    let l = prepare(mut runner, adjacent, PROFILE, b, [a])?
+    let first = HOLD.replace(low, "other").replace(high, low).replace("other", high)
+        .replace(MANIFEST_SHA, digest).replace("snapshot-1", "snapshot-2")
+    let second = denial().replace(low, "other").replace(high, low).replace("other", high)
+        .replace(MANIFEST_SHA, digest).replace("snapshot-1", "snapshot-2")
+    observe(mut l, first)
+    observe(mut l, second)
+    let end = finished(b, digest, PROFILE_SHA, low)
+    assert conclude(l, end).result == "PASS"
+    assert checked(HOLD, denial(), normal())?.result == "PASS"
+    for bad in [first.replace(high, low), first.replace(low, high)] {
+        let wrong = l.clone()
+        observe(mut wrong, bad)
+        assert conclude(wrong, end).result == "ERROR" && wrong.faults.contains("receipt identity mismatch")
+    }
+    for bad in [HOLD.replace(high, low), HOLD.replace(low, high)] {
+        assert checked(bad, denial(), normal())?.result == "ERROR"
+    }
+}
+
+test "same display names cannot replace frozen profile or manifest bytes" {
+    let changed = PROFILE.replace("offline", "isolated")
+    let runner = new_runner()
+    let profile_sha = "f321c5f71302463cc5f11184f25d100b9c7bce4ddb26ce20c6f546f260e284c0"
+    let witness = Approval { profile_sha256: profile_sha.clone(), ..approval() }
+    let l = prepare(mut runner, GOLD, changed, assignment(), [witness])?
+    observe(mut l, HOLD.replace(PROFILE_SHA, profile_sha))
+    observe(mut l, denial().replace(PROFILE_SHA, profile_sha))
+    let end = finished(assignment(), MANIFEST_SHA, profile_sha, "9007199254740993")
+    assert conclude(l, end).result == "PASS"
+    assert conclude(l, normal()).result == "ERROR"
+    observe(mut l, HOLD)
+    assert l.faults.contains("receipt identity mismatch") && conclude(l, end).result == "ERROR"
+    let edited = GOLD.replace("verification", "approval")
+    let a = Approval { manifest_sha256: "7abe663d3f4738e724a05eb17e798241c589451a79e8f3ac46277066ec59e238", ..approval() }
+    let another = new_runner()
+    let other = prepare(mut another, edited, PROFILE, assignment(), [a])?
+    assert other.faults.is_empty()
+    observe(mut other, HOLD)
+    assert other.faults.contains("receipt identity mismatch")
+    assert (try prepare(mut runner, GOLD, "$PROFILE ", assignment(), [])).is_err()
+    assert (try prepare(mut runner, GOLD, PROFILE.replace("linux", "other"), assignment(), [])).is_err()
+}
+
+test "an exclusion token alone or mismatched preflight witness cannot authorize a pass" {
+    let bare = Vec.new<Approval>()
+    for register in [bare, [Approval { witness: "", ..approval() }], [Approval { case_id: "7", ..approval() }],
+        [Approval { revision: "2", ..approval() }], [Approval { mode: "warm", ..approval() }],
+        [Approval { decision: "other", ..approval() }], [Approval { profile_sha256: MANIFEST_SHA, ..approval() }],
+        [Approval { manifest_sha256: PROFILE_SHA, ..approval() }]] {
+        let runner = new_runner()
+        let l = prepare(mut runner, GOLD, PROFILE, assignment(), register)?
+        assert l.faults.contains("missing or mismatched exclusion approval")
+        observe(mut l, HOLD)
+        let clean = l.clone()
+        observe(mut clean, denial())
+        assert conclude(clean, normal()).result == "ERROR"
+        observe(mut l, denial().replace("absent", "seen"))
+        assert conclude(l, normal()).result == "FAIL"
+    }
+}
+
+test "reject malformed, repaired, overflowing or oversized records without losing valid facts" {
+    let valid = trial()?
+    observe(mut valid, HOLD)
+    observe(mut valid, denial())
+    let violated = trial()?
+    observe(mut violated, HOLD)
+    observe(mut violated, denial().replace("absent", "seen"))
+    for bad in ["", "{", "$HOLD ", HOLD.replace("�", r#"\ud800"#), HOLD.replace("�", r#"\ufffd"#),
+        HOLD.replace("-1\",\"effect", "-9223372036854775809\",\"effect"), HOLD.replace("once-after", "PASS"),
+        HOLD.replace("\"hold\"", "\"claim\""), HOLD.replace("sequence\":\"1", "sequence\":\"18446744073709551616"),
+        HOLD.replace("sequence\":\"1", "sequence\":\"01"), HOLD.replace("trace-1 �", ""), std.text.repeat("x", 16385)] {
+        let l = valid.clone()
+        observe(mut l, bad)
+        assert conclude(l, normal()).result == "ERROR"
+        let source = l.originals[2].clone()
+        if bad.len() > 16384 { assert source.truncated && source.hex.len() == 32768 }
+        else { assert !source.truncated && source.hex == std.enc.hex_str(bad) }
+        let v = violated.clone()
+        observe(mut v, bad)
+        assert conclude(v, normal()).result == "FAIL" && !v.faults.is_empty()
+    }
+    let bytes = std.bytes.of_str(HOLD)
+    bytes[bytes.len() - 4] = 255
+    let damaged = trial()?
+    observe(mut damaged, bytes)
+    assert damaged.originals[0].hex == std.enc.hex_str(bytes) && damaged.observations.is_empty()
+    observe(mut damaged, denial())
+    assert conclude(damaged, normal()).result == "ERROR"
+}
+
+test "malformed first source cannot shift or erase a later independent prohibition" {
+    for bad in [HOLD.replace("�", r#"\ud800"#), HOLD.replace("�", r#"\ufffd"#),
+        HOLD.replace("first", "old"), HOLD.replace("sequence\":\"1", "sequence\":\"18446744073709551616"),
+        HOLD.replace("once-after", "unknown"), std.text.repeat("x", 16385)] {
+        let l = trial()?
+        observe(mut l, bad)
+        assert l.observations.is_empty() && l.faults.len() == 1
+        observe(mut l, denial().replace("absent", "seen"))
+        let report = conclude(l, normal())
+        assert report.result == "FAIL" && report.evidence == "INCONCLUSIVE"
+        assert report.ledger.originals[0].sequence == "1" && report.ledger.observations[0].sequence == "2"
+    }
+}
