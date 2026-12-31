@@ -22,9 +22,10 @@ chmod +x bin/*
 
 reject() {
     reason=$1; shift
-    if "$@" >log 2>&1; then echo "Unexpected success: $*" >&2; exit 1; else rc=$?; fi
+    if timeout 60 "$@" >log 2>&1; then echo "Unexpected success: $*" >&2; exit 1; else rc=$?; fi
     printf '%s (exit %s): ' "$*" "$rc"
     grep -F "$reason" log || { cat log >&2; exit 1; }
+    test "$rc" = 1
     test ! -e "$marker"
 }
 
@@ -49,7 +50,8 @@ reject 'archive SHA-256 mismatch' scripts/bootstrap
 test ! -e ".tools/$digest"
 
 fixture=$archive
-scripts/bootstrap >log 2>&1 || { cat log >&2; exit 1; }
+timeout 60 scripts/bootstrap >log 2>&1 || { cat log >&2; exit 1; }
+grep -F "PATH blood (not used): $work/bin/blood" log
 grep -F 'not LLVM LLD' log
 
 # A bad new pin must leave the good install alone. Exercise the archive guard
@@ -62,11 +64,14 @@ reject 'Unsafe archive' scripts/bootstrap
 sed -i "2s/^${sum%% *}/$digest/" blood.pin
 
 cp bin/blood bin/curl
-scripts/bootstrap
-actual=$(scripts/blood --version)
+timeout 60 scripts/bootstrap
+actual=$(timeout 15 scripts/blood --version)
 test "$actual" = "$(sed -n '4p' blood.pin)"
 test ! -e "$marker"
 cache=.tools/$digest
+mv "$cache/install" saved
+reject 'Missing installation' scripts/blood --version
+mv saved "$cache/install"
 mv "$cache/install/blood" saved
 ln -s "$work/saved" "$cache/install/blood"
 reject 'symlink' scripts/blood --version

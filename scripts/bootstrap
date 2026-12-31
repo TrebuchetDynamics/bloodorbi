@@ -19,24 +19,27 @@ cache=$tools/$digest
 [ ! -L "$tools" ] && [ ! -L "$cache" ] || fail 'Refusing symlink in installation path'
 
 verify_archive() {
+    [ -f "$1/release.tar.gz" ] || fail 'Missing archive; move damaged cache aside and rerun scripts/bootstrap'
     sum=$(sha256sum <"$1/release.tar.gz")
     [ "${sum%% *}" = "$digest" ] || fail 'archive SHA-256 mismatch; discard damaged download and retry'
 }
 
 # Check the complete payload, including the adjacent standard store, before exec.
 verify() (
-    cd "$1/install"
+    cd "$1/install" || fail 'Missing installation; move damaged cache aside and rerun scripts/bootstrap'
     files=$(find . -type f -exec sha256sum {} +)
     sum=$(printf '%s\n' "$files" | LC_ALL=C sort | sha256sum)
     [ "${sum%% *}" = "$tree" ] || fail 'installation SHA-256 mismatch; remove damaged cache and rerun scripts/bootstrap'
-    [ -x blood ] && [ -x blood-dev ] && [ -s std-store/sysroot.k2 ] || fail 'Incomplete Blood installation'
+    [ -x blood ] && [ -x blood-dev ] && [ -s std-store/sysroot.k2 ] ||
+        fail 'Incomplete Blood installation; move damaged cache aside and rerun scripts/bootstrap'
 )
 
 # Disable Blood's automatic toolchain selection, including from a user's home.
 export BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off
-unset BLOOD_HOME BLOOD_CACHE_DIR BLOOD_DB
+unset BLOOD_HOME BLOOD_CACHE_DIR BLOOD_DB BLOOD_STD_STORE BLOOD_OBJ_CACHE BLOOD_PKG_CACHE
 probe() {
-    actual=$(HOME="$1" XDG_CACHE_HOME="$1/.cache" "$1/install/blood" --version)
+    actual=$(HOME="$1" XDG_CACHE_HOME="$1/.cache" timeout 15 "$1/install/blood" --version) ||
+        fail 'Compiler probe failed; check host support and checkout execute permissions'
     [ "$actual" = "$identity" ] || fail "Unexpected compiler: $actual"
     echo "$actual"
 }
@@ -61,7 +64,7 @@ else
     trap 'rm -rf "$stage"' EXIT
     trap 'exit 1' HUP INT TERM
     url=https://github.com/anomalyco/blood/releases/download/$tag/$asset
-    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    timeout 185 curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --max-time 180 --max-filesize "$size" "$url" >"$stage/release.tar.gz"
     verify_archive "$stage"
 
@@ -80,9 +83,10 @@ fi
 
 printf 'Blood %s (%s) %s\n' "$tag" "$commit" "$asset"
 (cd "$cache/install" && sha256sum blood)
+printf 'PATH blood (not used): %s\n' "$(command -v blood || echo 'not found')"
 for linker in ld ld.lld; do
     if path=$(command -v "$linker"); then
-        info=$(timeout 5 "$path" --version 2>&1) || info='version unavailable'
+        info=$(timeout -k 2 5 "$path" --version 2>&1) || info='version unavailable'
         first=$(printf '%s\n' "$info" | sed -n '1p')
         echo "$linker: $path: $first"
         case "$linker:$first" in

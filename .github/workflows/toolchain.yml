@@ -15,9 +15,9 @@ jobs:
       - run: |
           sh -n scripts/bootstrap
           sh -n scripts/blood
-          scripts/bootstrap
-          scripts/blood --version
-          scripts/blood --help
-          scripts/smoke
+          timeout 240 scripts/bootstrap
+          timeout 15 scripts/blood --version
+          timeout 15 scripts/blood --help
+          timeout 180 scripts/smoke
           status=$(git status --porcelain)
           test -z "$status" || { echo "$status"; exit 1; }
