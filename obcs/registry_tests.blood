@@ -1,0 +1,180 @@
+namespace bloodorbi.obcs
+
+// Independent planning key and priority, not derived from the catalog or a count.
+priv const EXPECTED: str = "A1C A2M A3C A4M B1C B2C B3C B4M C1C C2C C3M C4M C5F D1C D2C D3C E1M E2C E3C E4F F1C F2C F3C G1C G2C G3C G4C G5C G6C H1C H2C H3C H4C I1C I2C I3M I4C J1C J2C J3C J4C J5F K1C K2C K3C L1C L2C L3C L4C L5M L6F M1C M2C M3C M4C N1C N2C N3C N4C N5F O1C O2C O3F O4M P1C P2C P3C P4C P5F"
+
+priv fn keys(rows: Vec<Row>) -> str {
+    let names = Vec.new<str>()
+    for row in rows { names.push("${row.id}${row.priority}") }
+    std.text.join(names, " ")
+}
+
+test "exact A through P planning baseline including uncovered G6" {
+    let rows = catalog()
+    assert rows.len() == 69 && keys(rows) == EXPECTED
+    for row in rows {
+        assert row.gap && row.current.is_empty() && row.historical.is_empty()
+        assert row.escape_velocity == (row.priority != "F")
+        assert !row.owner.is_empty() && !row.intent.is_empty() && !row.title.is_empty()
+    }
+    assert rows[28].id == "G6" && rows[28].intent == "INTENTIONALLY INCOMPATIBLE"
+    assert rows[28].owner == "#57" && rows[28].title.contains("hidden Pi")
+    rows[28] = rows[27].clone()
+    assert rows.len() == 69 && keys(rows) != EXPECTED
+}
+
+priv fn case_bytes(id: str, cap: str, study: str) -> str {
+    GOLD.replace("\"007\"", "\"$id\"").replace("P2", cap).replace("9007199254740993", study)
+}
+
+priv fn member(n: u64, name: str, raw: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("packs-$n")?
+    std.sys.write_text("packs-$n/$name.json", raw)?
+    let sha = std.enc.hex_str(std.crypto.sha256(raw))
+    "{\"name\":\"$name\",\"generation\":$n,\"bytes\":${raw.len()},\"sha256\":\"$sha\"}"
+}
+
+priv fn freeze(n: u64, prior: str, members: str, retired: str, traces: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("packs-$n")?
+    let raw = "{\"schema\":\"inventory-v1\",\"generation\":$n,\"prior\":\"$prior\",\"members\":[$members],\"retired\":[$retired],\"traces\":[$traces]}"
+    std.sys.write_text("inventory-$n.json", raw)?
+    std.enc.hex_str(std.crypto.sha256(raw))
+}
+
+test "inventory replay keeps moved revisions, restores D2 gap and never counts traces" {
+    provide { std.sys.MemFs } {
+        let a = case_bytes("version", "A2", "1").replace("Hold λ😀", "Synthetic version")
+            .replace("No claim without verification", "Print version without writing")
+            .replace("closed dependency without delivery", "empty home").replace("select", "query")
+            .replace("\"hold\"", "\"print\"").replace("\"claim\"", "\"write\"").replace("held", "printed")
+        let d = case_bytes("proof", "D2", "2")
+        let revised = d.replace("revision\":\"1", "revision\":\"2").replace("verification", "approval")
+        let b = case_bytes("base", "D2", "3")
+        let first = freeze(1, "", member(1, "a", a)?, "", "")?
+        let start = inventory(1, first)?
+        assert !start[1].gap && start[1].current[0].case_id == "version" && start[14].gap
+        let a2 = member(2, "a", a)?
+        let d2 = member(2, "d", d)?
+        let b2 = member(2, "b", b)?
+        let trace = r#"{"case_id":"proof","trace":"ODO-0010"}"#
+        let second = freeze(2, first, "$d2,$a2,$b2", "", "$trace,$trace")?
+        let pair = inventory(2, second)?
+        assert pair[14].current.len() == 2 && pair[14].current[0].case_id == "base"
+        assert pair[14].current[1].traces.len() == 1 && pair[14].current[1].traces[0] == "ODO-0010"
+        let shuffled = freeze(2, first, "$b2,$d2,$a2", "", trace)?
+        assert std.json.encode(inventory(2, shuffled)?) == std.json.encode(pair)
+        let a3 = member(3, "a", a)?
+        let d3 = member(3, "moved", revised)?
+        let third = freeze(3, shuffled, "$d3,$a3", "\"base\"", "")?
+        let one = inventory(3, third)?
+        assert one[14].current.len() == 1 && one[14].current[0].revision == "2"
+        assert one[14].historical.len() == 2 && one[14].historical[0].retired
+        assert one[14].historical[1].member == "d" && one[14].historical[1].revision == "1"
+        let fourth = freeze(4, third, member(4, "a", a)?, "\"proof\"", "")?
+        let last = inventory(4, fourth)?
+        assert last[14].gap && last[14].historical.len() == 3 && last[14].historical[2].retired
+        let gaps = report(last, 4, "gaps", false)
+        assert gaps.contains("gap D2 [C]") && !gaps.contains("indexed A2")
+        assert gaps.contains("historical proof@2 study=2 generation=3 member=moved retired")
+        let json = report(last, 4, "gaps", true)
+        assert json.starts_with(r#"{"schema":"coverage-v1","generation":4,"view":"gaps","rows":["#)
+        assert json.contains(r#""id":"D2""#) && !json.contains(r#""id":"A2""#)
+        assert std.sys.Fs.read_text("packs-2/d.json")? == d
+        let a5 = member(5, "a", a)?
+        let reuse = member(5, "new", d.replace("D2", "P2"))?
+        let fifth = freeze(5, fourth, "$reuse,$a5", "", "")?
+        assert (try inventory(5, fifth)) is .Err(e) && e.field == "retired"
+    }
+}
+
+test "inventory rejects cross-file collisions orphans and history edits across moves" {
+    provide { std.sys.MemFs } {
+        let d = case_bytes("proof", "D2", "9")
+        let first = freeze(1, "", member(1, "a", d)?, "", "")?
+        let omitted = freeze(2, first, "", "", "")?
+        assert (try inventory(2, omitted)) is .Err(e) && e.field == "omitted"
+        let moved = member(2, "b", d.replace("verification", "approval"))?
+        let edit = freeze(2, first, moved, "", "")?
+        assert (try inventory(2, edit)) is .Err(e) && e.field == "revision"
+        for raw in [d.replace("D2", "P2"), d.replace("\"9\"", "\"8\"")] {
+            let revised = member(2, "b", raw.replace("revision\":\"1", "revision\":\"2"))?
+            let pin = freeze(2, first, revised, "", "")?
+            assert (try inventory(2, pin)) is .Err(e) && (e.field == "capability" || e.field == "study_id")
+        }
+        let b = member(2, "b", d)?
+        let bad_trace = freeze(2, first, b, "", r#"{"case_id":"absent","trace":"ODO"}"#)?
+        assert (try inventory(2, bad_trace)) is .Err(e) && e.field == "trace"
+        let copy = member(2, "c", d)?
+        let duplicate = freeze(2, first, "$b,$copy", "", "")?
+        assert (try inventory(2, duplicate)) is .Err(e) && e.field == "duplicate"
+        let other = member(2, "c", case_bytes("other", "D2", "9"))?
+        let collision = freeze(2, first, "$b,$other", "", "")?
+        assert (try inventory(2, collision)) is .Err(e) && e.field == "study_id"
+        let orphan = member(2, "c", case_bytes("other", "Q1", "10"))?
+        let unknown = freeze(2, first, "$orphan,$b", "", "")?
+        assert (try inventory(2, unknown)) is .Err(e) && e.field == "orphan"
+        std.sys.write_text("inventory-1.json", "{}")?
+        assert (try inventory(2, unknown)) is .Err(e) && e.field == "digest"
+    }
+}
+
+test "inventory counts exact v1 file bytes separately and budgets the complete declaration" {
+    provide { std.sys.MemFs } {
+        let effects = Vec.new<str>()
+        let pad = std.text.repeat("x", 58)
+        for i in 100..340 { effects.push("$pad$i") }
+        let filled = GOLD.replace("log", std.text.join(effects, "\",\""))
+        let exact = filled.replace("held", std.text.repeat("x", 16384 - filled.len() + 4))
+        let members = Vec.new<str>()
+        for i in 1..=5 {
+            let raw = exact.replace("\"007\"", "\"00$i\"").replace("0993", "099$i")
+            assert raw.len() == 16384
+            members.push(member(1, "m$i", raw)?)
+            let pin = freeze(1, "", std.text.join(members, ","), "", "")?
+            if i == 5 {
+                std.sys.Fs.remove("packs-1/m1.json")?
+                assert (try inventory(1, pin)) is .Err(e) && e.field == "aggregate"
+            } else {
+                assert inventory(1, pin)?[65].current.len() == i
+            }
+        }
+        let excess = Vec.filled<str>(17, members[0].clone())
+        let too_many = freeze(1, "", std.text.join(excess, ","), "", "")?
+        assert (try inventory(1, too_many)) is .Err(e) && e.field == "members"
+    }
+}
+
+test "inventory requires explicit empty input and matching generation membership" {
+    provide { std.sys.MemFs } {
+        let empty = freeze(1, "", "", "", "")?
+        let rows = inventory(1, empty)?
+        assert keys(rows) == EXPECTED
+        for row in rows { assert row.gap }
+        assert (try inventory(0, empty)).is_err() && (try inventory(17, empty)).is_err()
+        let bad = member(1, "a", r#"{"schema":"obcs-v1","cases":[]}"#)?
+        let pin = freeze(1, "", bad, "", "")?
+        assert (try inventory(1, pin)) is .Err(e) && e.field == "cases"
+        let a = member(1, "a", GOLD)?
+        let mixed = freeze(1, "", a.replace("generation\":1", "generation\":2"), "", "")?
+        assert (try inventory(1, mixed)) is .Err(e) && e.field == "generation"
+        let duplicate = freeze(1, "", "$a,$a", "", "")?
+        assert (try inventory(1, duplicate)) is .Err(e) && e.field == "name"
+        let unsafe = freeze(1, "", a.replace("\"a\"", "\"../a\""), "", "")?
+        assert (try inventory(1, unsafe)) is .Err(e) && e.field == "name"
+    }
+}
+
+test "inventory G6 requires critical independent operation and forbids both runtimes" {
+    provide { std.sys.MemFs } {
+        let deny = r#"{"id":"block","after":"select","effect":"orbi_runtime","predicate":"never"}"#
+        let raw = case_bytes("independent", "G6", "6").replace("linux", "product-independent").replace("EXTENDED", "INTENTIONALLY INCOMPATIBLE").replace("\"claim\"", "\"pi_runtime\"").replace("\"never\"}", "\"never\"},$deny")
+        let pin = freeze(1, "", member(1, "g", raw)?, "", "")?
+        assert inventory(1, pin)?[28].current.len() == 1
+        for edit in [raw.replace("critical", "major"), raw.replace("true", "false"),
+            raw.replace("product-independent", "pi-trial"), raw.replace("pi_runtime", "other"),
+            raw.replace("orbi_runtime", "other"), raw.replace("INTENTIONALLY INCOMPATIBLE", "PRESERVED")] {
+            let bad = freeze(1, "", member(1, "g", edit)?, "", "")?
+            assert (try inventory(1, bad)) is .Err(e) && e.field == "independence"
+        }
+    }
+}

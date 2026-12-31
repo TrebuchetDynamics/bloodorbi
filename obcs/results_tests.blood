@@ -38,7 +38,7 @@ test "causal source ledger survives serialization, regression and identical retr
     let report = conclude(ledger, normal())
     assert report.result == "PASS" && report.evidence == "COMPLETE"
     let raw = std.json.encode(report)
-    let copy = std.json.decode<Report>(raw)?
+    let copy = std.json.decode<AttemptReport>(raw)?
     assert std.json.encode(copy) == raw
     assert copy.ledger.originals.len() == 2 && copy.ledger.observations.len() == 2
     assert copy.ledger.originals[0].hex == std.enc.hex_str(HOLD)
@@ -50,7 +50,7 @@ test "causal source ledger survives serialization, regression and identical retr
     assert copy.completion.modes[0].incidental[0] == "log"
 }
 
-priv fn checked(first: str, second: str, end: Completion) -> Report fails { Invalid } {
+priv fn checked(first: str, second: str, end: Completion) -> AttemptReport fails { Invalid } {
     let l = trial()?
     observe(mut l, first)
     observe(mut l, second)
@@ -132,7 +132,7 @@ test "nonexecution and evaluator failures retain explicit causes" {
     assert checked(HOLD, denial(), end)?.result == "ERROR"
 }
 
-priv fn reference(profile: str, digest: str, actual: str) -> Report fails { Invalid } {
+priv fn reference(profile: str, digest: str, actual: str) -> AttemptReport fails { Invalid } {
     let runner = new_runner()
     let b = Binding { arm: "reference", ..assignment() }
     let a = Approval { profile_sha256: digest.clone(), ..approval() }

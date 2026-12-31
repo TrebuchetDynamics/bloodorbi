@@ -42,3 +42,65 @@ cmp prior-v1.json out
 sed 's/verification/approval/' prior-v1.json >authored-v1.json
 refused 'authored-v1.json case=007 field=revision'
 echo 'OBCS reader smoke passed'
+
+# Freeze a synthetic set before perturbing the staged files, not the declarations.
+sha() {
+    sum=$(sha256sum <"$1")
+    printf '%s' "${sum%% *}"
+}
+list_refused() {
+    status=0
+    timeout 5 "$reader" list 1 "$pin" --json >out 2>err || status=$?
+    cat err >&2
+    test "$status" = 2 && test ! -s out || exit 1
+    grep -Fxq "Rejected inventory case=unknown field=$1" err
+}
+mkdir packs-1
+printf '%s' '{"schema":"inventory-v1","generation":1,"prior":"","members":[],"retired":[],"traces":[]}' >inventory-1.json
+pin=$(sha inventory-1.json)
+timeout 5 "$reader" gaps 1 "$pin" >out
+test "$(grep -c '^gap ' out)" = 69
+grep '^gap G6 ' out
+mv inventory-1.json empty.json
+sed 's/"P2"/"A2"/' prior-v1.json >packs-1/a.json
+sed 's/"007"/"008"/;s/0993/0994/' prior-v1.json >packs-1/p.json
+size=$(wc -c <prior-v1.json)
+printf '{"schema":"inventory-v1","generation":1,"prior":"","members":[{"name":"a","generation":1,"bytes":%s,"sha256":"%s"},{"name":"p","generation":1,"bytes":%s,"sha256":"%s"}],"retired":[],"traces":[]}' \
+    "$size" "$(sha packs-1/a.json)" "$size" "$(sha packs-1/p.json)" >inventory-1.json
+pin=$(sha inventory-1.json)
+timeout 5 "$reader" list 1 "$pin" --json >out
+grep -Fq '"case_id":"007","revision":"1","study_id":"9007199254740993"' out
+timeout 5 "$reader" gaps 1 "$pin" >out
+test "$(grep -c '^gap ' out)" = 67
+grep '^gap D2 ' out
+ln packs-1/a.json alias
+list_refused links
+rm alias
+mv packs-1/p.json saved
+list_refused missing
+ln -s ../saved packs-1/p.json
+list_refused file
+rm packs-1/p.json
+cp packs-1/a.json packs-1/p.json
+list_refused digest
+cp saved packs-1/p.json
+printf x >>packs-1/p.json
+list_refused file
+mv saved packs-1/p.json
+touch packs-1/extra
+list_refused unexpected
+rm packs-1/extra
+# Linux permits non-UTF-8 leaves. A lossy directory listing hides this extra.
+extra=$(printf 'packs-1/\377.json')
+touch "$extra"
+list_refused unexpected
+rm "$extra"
+mv packs-1/p.json packs-1/other.json
+list_refused unexpected
+mv packs-1/other.json packs-1/p.json
+ln inventory-1.json alias
+list_refused links
+rm alias
+pin=$(sha empty.json)
+list_refused digest
+echo 'OBCS inventory smoke passed'

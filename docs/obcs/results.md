@@ -53,7 +53,7 @@ frames in arrival order from 1, including damaged frames. Check the receipt's
 canonical u64 sequence against that slot. Never sort: signed i64 `wall_ns` is
 diagnostic; −1 followed by −2 sets `regression` without reversing causality.
 A literal U+FFFD is data, not evidence of prior damage. Alternate escapes and
-encoded lone surrogates are rejected. Encode `Report` with `std.json.encode`
+encoded lone surrogates are rejected. Encode `AttemptReport` with `std.json.encode`
 for a local aggregate including original frames, decoded observations, the
 frozen case and profile, approvals, completion, causes and evaluator faults.
 This aggregate is not a single untrusted input or reusable authority. Keep

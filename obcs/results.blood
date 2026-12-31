@@ -163,7 +163,7 @@ priv struct ModeRun {
 priv struct Completion { state: str, reason: str, modes: Vec<ModeRun> }
 
 @derive(std.Json)
-priv struct Report { ledger: Ledger, completion: Completion, result: str, evidence: str, causes: Vec<str> }
+priv struct AttemptReport { ledger: Ledger, completion: Completion, result: str, evidence: str, causes: Vec<str> }
 
 // These are independent observer facts, not output parsed from a candidate.
 priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mut causes: Vec<str>) {
@@ -188,7 +188,7 @@ priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mu
     }
 }
 
-priv fn conclude(l: Ledger, end: Completion) -> Report {
+priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
     let causes = Vec.new<str>()
@@ -270,11 +270,11 @@ priv fn conclude(l: Ledger, end: Completion) -> Report {
     else if result == "PASS" && reference && !p.defect_mode.is_empty() { result = "UNEXPECTED REFERENCE PASS" }
     ledger.faults = faults
     let evidence = if complete { "COMPLETE" } else { "INCONCLUSIVE" }
-    Report { ledger, completion: end.clone(), result, evidence, causes }
+    AttemptReport { ledger, completion: end.clone(), result, evidence, causes }
 }
 
 // A pair summary never replaces either attempt or schedules another one.
-priv fn repeat_result(first: Report, next: Report) -> str {
+priv fn repeat_result(first: AttemptReport, next: AttemptReport) -> str {
     let a = first.ledger.binding.clone()
     let b = next.ledger.binding.clone()
     if first.ledger.scope != next.ledger.scope || a.arm != b.arm ||
