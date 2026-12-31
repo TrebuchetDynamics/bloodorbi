@@ -45,6 +45,8 @@ another row. Even `main` → `scheduling` is future work.
 Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
 [main.blood](../../obcs/main.blood) reads [v1 scenarios](../obcs/scenarios.md);
 [main_tests.blood](../../obcs/main_tests.blood) checks the wire contract.
+[registry.blood](../../obcs/registry.blood) indexes the [local inventory](../obcs/inventory.md);
+[registry_tests.blood](../../obcs/registry_tests.blood) checks coverage and history.
 It must build without `bloodorbi/` present. Evaluation remains planned.
 Exchange versioned public data and
 invoke the artifact as a black box in isolation. Neither build links the
@@ -188,7 +190,9 @@ bloodorbi/package.lock
 obcs/main.blood
 obcs/main_tests.blood
 obcs/package.blood
-obcs/package.lock' || { echo 'Recheck the package inventory'; return 1; }
+obcs/package.lock
+obcs/registry.blood
+obcs/registry_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
 }
 inventory
 check() {
@@ -243,7 +247,7 @@ Expect exit 0 including two `Recheck the package inventory` messages,
 `Rejected: opencode -> scheduling` and `Rejected: missing policy` (each
 modified copy fails with status 1 and is discarded). Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
-expect `OBCS reader smoke passed`.
+expect `OBCS reader smoke passed` and `OBCS inventory smoke passed`.
 For a real rejection, remove the reverse call or restore the missing owner;
 do not grant the engine control to make a diagram pass.
 
