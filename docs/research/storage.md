@@ -9,6 +9,9 @@ experiment established an immutable publisher boundary between agents.
 No-go for sharing until separately specified and reviewed. No change to
 bootstrap, linker selection, cleanup authority or dispatch.
 
+For the separate host-wide retirement of 263 worktrees and unresolved evidence
+custody, see [ODO-0001](odo-0001.md). Its free-space deltas are not checkout costs.
+
 ## Admission forecast (not measurements)
 
 For one early delivery at a time, budget in MiB (1,048,576 bytes):
