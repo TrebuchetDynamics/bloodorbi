@@ -96,9 +96,10 @@ both exited 0 for ancestry and unchanged `scripts blood.pin bloodorbi
 of the contract. The [check](storage.sh) is POSIX shell solely to drive those
 processes, fault fixtures and Linux disk probes; no alternative Blood runtime.
 
-Use a fresh assigned, unprivileged Linux x86-64-v3 checkout with the
-[documented prerequisites](../toolchain.md) and genuine LLVM LLD first on
-`PATH`. Observed glibc 2.39, coreutils 9.4, tar 1.35, strace 6.8, LLD 23.1.5.
+Use a fresh assigned, unprivileged Linux x86-64-v3 checkout with the frozen
+base available locally, the [documented prerequisites](../toolchain.md)
+and genuine LLVM LLD first on `PATH`. Observed glibc 2.39, coreutils 9.4,
+tar 1.35, strace 6.8, LLD 23.1.5.
 The initial `ld.lld --version` reported GNU ld 2.42; selecting the installed
 LLVM tools directory repaired this environmental problem. No linker bypass.
 [Blood v0.0.28](../../blood.pin) at `c3b7430d145ebedb7248e0b92a86780d14c8c211`
@@ -108,26 +109,47 @@ reported `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`;
 ```sh
 set -eu
 umask 077
-mkdir -p .orbi/tmp
-export TMPDIR="$PWD/.orbi/tmp" LC_ALL=C
+export LC_ALL=C R=2560  # raise R to the combined local minimum if higher
 unset TAR_OPTIONS
-export R=2560  # raise to the combined local minimum if higher
 git rev-parse HEAD
-timeout 5 ld.lld --version
-# Fresh checkout, this pin only. Recheck before extracting the verified input.
+linker=$(timeout 5 ld.lld --version)
+case $linker in *'LLD '*) echo "$linker" ;; *) echo 'Need LLVM LLD on PATH' >&2; exit 1 ;; esac
+case $R in ''|0*|*[!0-9]*|????????*) echo 'Invalid reserve' >&2; exit 1 ;; esac
+test "$R" -ge 2560 || { echo 'BLOCKED reserve below minimum' >&2; exit 1; }
+# Reject unknown bounds and existing outputs before acquisition.
+base=42fac03d2016ad46561e0917d6721feb6dcb9b29
+extra=$(git ls-files -o -- scripts bloodorbi)
+git diff --quiet "$base" -- blood.pin scripts bloodorbi &&
+    test -z "$extra" && test "$(stat -fc %S .)" = 4096 ||
+    { echo 'BLOCKED unknown inputs or filesystem' >&2; exit 1; }
+for output in .tools build; do
+    test ! -e "$output" && test ! -L "$output" ||
+        { echo "BLOCKED existing $output; use a fresh checkout" >&2; exit 1; }
+done
+if test ! -e .orbi && test ! -L .orbi; then mkdir .orbi; fi
+test "$(id -u)" != 0 && test -d .orbi && test ! -L .orbi &&
+    test "$(stat -c %u .orbi)" = "$(id -u)" &&
+    test "$(stat -c %d .orbi)" = "$(stat -c %d .)" ||
+    { echo 'BLOCKED need owned local run directory' >&2; exit 1; }
+free=$(timeout 5 df -B1 --output=avail . | awk 'NR==2 {print $1}')
+need=$(((R + 1152 + 1536) * 1048576))
+echo "before acquisition: available=$free required=$need"
+test "$free" -ge "$need" || { echo 'BLOCKED disk' >&2; exit 1; }
 mkdir .orbi/acquire
+mkdir .orbi/acquire/tmp
+export TMPDIR="$PWD/.orbi/acquire/tmp"
 cat >.orbi/acquire/tar <<'SH'
 #!/bin/sh
 set -eu
 if [ "$1" = -xzf ]; then
-    free=$(df -B1 --output=avail . | awk 'NR==2 {print $1}')
-    test "$free" -ge "$(((R + 1536 + 288 + 208) * 1048576))"
+    free=$(timeout 5 df -B1 --output=avail . | awk 'NR==2 {print $1}')
+    need=$(((R + 1536 + 288 + 208) * 1048576))
+    echo "before extraction: available=$free required=$need" >&2
+    test "$free" -ge "$need" || { echo 'BLOCKED disk' >&2; exit 1; }
 fi
 exec /usr/bin/tar "$@"
 SH
 chmod +x .orbi/acquire/tar
-free=$(timeout 5 df -B1 --output=avail . | awk 'NR==2 {print $1}')
-test "$free" -ge "$(((R + 1152 + 1536) * 1048576))"
 PATH="$PWD/.orbi/acquire:$PATH" timeout 240 scripts/bootstrap
 timeout 300 scripts/verify
 # Offline from here; ordinary verification above uses only bundled inputs.
@@ -198,8 +220,15 @@ miss. The PATH trap was never executed.
 [A4](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pilot_setup.py) · CORRECTED proposal only.**
 Keep disputed work and evidence; clean independently identified resources
 only under the existing owner's policy. This is not an oracle change or
-conformance pass. Bind the #102 run to the Runner's final PR head, matching
-[head CI](../../.github/workflows/toolchain.yml), independent review and
-confirmed merge. CI runs the native contract, not this capacity study.
+conformance pass.
+
+[PR #176](https://github.com/TrebuchetDynamics/bloodorbi/pull/176) records
+this delivery. The measurement table and replay script were checked at
+[`96b2921ac28a5858c92dd2ecb253d18ce228eabf`](https://github.com/TrebuchetDynamics/bloodorbi/commit/96b2921ac28a5858c92dd2ecb253d18ce228eabf);
+the [native job on that revision](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/52943257600/job/163914452441)
+passed. That receipt does **not** cover later edits. Require the Runner's
+final PR head, matching [head CI](../../.github/workflows/toolchain.yml),
+independent review and confirmed merge. CI runs the native contract, not
+this capacity study.
 Revalidate changed inputs; never release dependents on this record, a
 superseded check or closure alone.
