@@ -1,0 +1,23 @@
+name: Blood toolchain
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          sh -n scripts/bootstrap
+          sh -n scripts/blood
+          scripts/bootstrap
+          scripts/blood --version
+          scripts/blood --help
+          scripts/smoke
+          status=$(git status --porcelain)
+          test -z "$status" || { echo "$status"; exit 1; }

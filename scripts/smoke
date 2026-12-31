@@ -1,0 +1,81 @@
+#!/bin/sh
+# Replay the release offline through the real installer in a disposable checkout.
+set -eu
+CDPATH='' cd -P "$(dirname "$0")/.."
+digest=$(awk 'NR == 2 {print $1}' blood.pin)
+archive=$PWD/.tools/$digest/release.tar.gz
+[ ! -L .tools ] && [ -f "$archive" ] || { echo 'Run scripts/bootstrap first' >&2; exit 1; }
+work=$(mktemp -d "$PWD/.tools/smoke.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/bin"
+cp -R scripts blood.pin "$work/"
+cd "$work"
+export PATH="$work/bin:$PATH" marker="$work/unexpected"
+cat >bin/blood <<'SH'
+#!/bin/sh
+touch "$marker"
+exit 1
+SH
+cp bin/blood bin/curl
+printf '%s\n' '#!/bin/sh' 'echo "GNU ld (test)"' >bin/ld.lld
+chmod +x bin/*
+
+reject() {
+    reason=$1; shift
+    if "$@" >log 2>&1; then echo "Unexpected success: $*" >&2; exit 1; else rc=$?; fi
+    printf '%s (exit %s): ' "$*" "$rc"
+    grep -F "$reason" log || { cat log >&2; exit 1; }
+    test ! -e "$marker"
+}
+
+printf '%s\n' '#!/bin/sh' 'echo "Linux aarch64"' >bin/uname
+chmod +x bin/uname
+reject 'Unsupported host' scripts/bootstrap
+rm bin/uname
+ln -s "$work" .tools
+reject 'symlink' scripts/bootstrap
+rm .tools
+
+cat >bin/curl <<'SH'
+#!/bin/sh
+cat "$fixture"
+SH
+export fixture="$work/input"
+dd if="$archive" of=input bs=1024 count=1 status=none
+reject 'archive SHA-256 mismatch' scripts/bootstrap
+cp "$archive" input
+printf X | dd of=input bs=1 conv=notrunc status=none
+reject 'archive SHA-256 mismatch' scripts/bootstrap
+test ! -e ".tools/$digest"
+
+fixture=$archive
+scripts/bootstrap >log 2>&1 || { cat log >&2; exit 1; }
+grep -F 'not LLVM LLD' log
+
+# A bad new pin must leave the good install alone. Exercise the archive guard
+# with a matching test-only checksum, not just an unverified download.
+fixture=$work/input
+tar -czf input --transform='s|^bin/|../|' bin/blood
+sum=$(sha256sum input)
+sed -i "2s/^$digest/${sum%% *}/" blood.pin
+reject 'Unsafe archive' scripts/bootstrap
+sed -i "2s/^${sum%% *}/$digest/" blood.pin
+
+cp bin/blood bin/curl
+scripts/bootstrap
+actual=$(scripts/blood --version)
+test "$actual" = "$(sed -n '4p' blood.pin)"
+test ! -e "$marker"
+cache=.tools/$digest
+mv "$cache/install/blood" saved
+ln -s "$work/saved" "$cache/install/blood"
+reject 'symlink' scripts/blood --version
+rm "$cache/install/blood"
+mv saved "$cache/install/blood"
+: >"$cache/release.tar.gz"
+reject 'archive SHA-256 mismatch' scripts/bootstrap
+cp "$archive" "$cache/release.tar.gz"
+cp bin/blood "$cache/install/blood"
+reject 'installation SHA-256 mismatch' scripts/blood --version
+reject 'installation SHA-256 mismatch' scripts/bootstrap
+echo 'Offline toolchain smoke passed'
