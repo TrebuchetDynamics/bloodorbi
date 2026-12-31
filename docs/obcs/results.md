@@ -38,10 +38,14 @@ qualification, adaptation decision (#425) or handover is provided.
 Blood JSON, **1–16,384 bytes per input** (manifest, profile or receipt),
 exact field order as declared, no repair or normalization. The key repeats
 all frozen and runner bindings plus mode and assertion ID. Preserve the actual
-literal effect, outcome and observation reference. `once` admits `once-after`,
+literal effect, outcome and observation reference. A repeated assertion ID
+in another mode needs a distinct observation reference; relabeling the mode
+and sequence of an old observation is an error. `once` admits `once-after`,
 `absent`, `before` or `repeated`; `never` admits `absent` or `seen`. These
 are measured facts supplied by the synthetic observer, not candidate verdicts.
-An absent effect requires a complete trace. Mode completions separately record
+An absent effect requires a complete trace. Each `ModeRun` must independently
+carry the same scope and runner binding for its mode. A mismatch is retained
+as an error, not used to establish a trace, failure or cleanup. Completions record
 command, exit/signal/timeout and code, monotonic elapsed ns, trace availability,
 additional side effects and cleanup. Only declared incidental effects, at most
 once each, are allowed. These controls require normal exit zero in time.
@@ -62,9 +66,10 @@ originals private; publish only sanitized summaries.
 ## Precedence (first applicable per arm)
 
 Keep `COMPLETE` / `INCONCLUSIVE` separate from the result. A finished attempt
-requires a trace, all predicate observations and confirmed cleanup for every
-required mode for complete coverage. Even complete coverage cannot clear an
-evaluator fault. Inspect both `causes` and `ledger.faults`, not just the exit.
+requires a trace, valid command and effect records, all predicate observations
+and confirmed cleanup for every required mode for complete coverage. A
+comparator can fail after complete collection: that is **ERROR** with
+**COMPLETE** evidence. Inspect both `causes` and `ledger.faults`, not just the exit.
 
 | Observation | Result and action |
 | --- | --- |
@@ -83,13 +88,16 @@ policy, percentages or exclusions are inferred.
 
 ## Delivery gate
 
-Run/attempt `d7ae2da5`, base `6c3d7b8e3f702a124623f23d94c2fefd38229df2`,
+[PR #514](https://github.com/TrebuchetDynamics/bloodorbi/pull/514), run/attempt
+`d7ae2da5`, base `6c3d7b8e3f702a124623f23d94c2fefd38229df2`,
 model/cost unknown. Verified #31 [PR #510](https://github.com/TrebuchetDynamics/bloodorbi/pull/510),
 [green check](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53021001113)
 and [review receipt](https://github.com/TrebuchetDynamics/bloodorbi/issues/31#issuecomment-8262967079)
 on `f014d572526996887fcc08b2166b3258d3136b41`, identical merge tree
 `3d5bd70f2169d5240fee6513db9232efd9c65be2`, no reversal through this base.
-Hold dependents. Join the marked Runner PR to the actual tested revision,
+The combined head also includes the [inventory](inventory.md) at
+`e5d5c368e28bf8736ee98bca9ec8316c39a5209e`; it retains the v1 wire contract
+and per-file limit. Hold dependents. Join the PR to the actual tested revision,
 [native checks](../verification.md), [inventory and negative controls](../architecture/README.md#check-this-decision),
 cleanup, independent green CI and review on that head, confirmed merge and
 owner admission. Revalidate changed heads. Closure alone grants nothing;

@@ -143,7 +143,12 @@ priv fn observe(mut l: Ledger, raw: [u8]) {
         return
     }
     for prior in l.observations {
-        if prior.mode == o.mode && prior.assertion == o.assertion { l.faults.push("conflicting receipt") }
+        if prior.assertion != o.assertion { continue }
+        if prior.mode == o.mode { l.faults.push("conflicting receipt") }
+        else if prior.observation == o.observation {
+            l.faults.push("observation reused across modes")
+            return
+        }
     }
     let n = l.observations.len()
     if n > 0 {
@@ -156,7 +161,8 @@ priv fn observe(mut l: Ledger, raw: [u8]) {
 
 @derive(std.Json)
 priv struct ModeRun {
-    mode: str, command: str, status: str, code: str, elapsed_ns: str, trace: bool, cleanup: str, incidental: Vec<str>
+    scope: Scope, binding: Binding, mode: str, command: str, status: str, code: str,
+    elapsed_ns: str, trace: bool, cleanup: str, incidental: Vec<str>
 }
 
 @derive(std.Json)
@@ -167,17 +173,18 @@ priv struct AttemptReport { ledger: Ledger, completion: Completion, result: str,
 
 // These are independent observer facts, not output parsed from a candidate.
 priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mut causes: Vec<str>) {
-    if !text(m.command) || !unsigned(m.code) || !unsigned(m.elapsed_ns) ||
+    let valid_time = unsigned(m.elapsed_ns)
+    if !text(m.command) || !unsigned(m.code) || !valid_time ||
         (m.status != "exit" && m.status != "signal" && m.status != "timeout") {
         faults.push("invalid command record")
-    } else {
-        if m.status == "timeout" || m.elapsed_ns.len() > limit.len() ||
-            (m.elapsed_ns.len() == limit.len() && m.elapsed_ns > limit) {
-            causes.push("${m.mode}: deadline exceeded")
-        }
-        if m.status == "signal" { causes.push("${m.mode}: premature death") }
-        if m.status == "exit" && m.code != "0" { causes.push("${m.mode}: nonzero exit") }
     }
+    // A broken clock cannot erase a witnessed signal, or vice versa.
+    if m.status == "timeout" || (valid_time && (m.elapsed_ns.len() > limit.len() ||
+        (m.elapsed_ns.len() == limit.len() && m.elapsed_ns > limit))) {
+        causes.push("${m.mode}: deadline exceeded")
+    }
+    if m.status == "signal" { causes.push("${m.mode}: premature death") }
+    if m.status == "exit" && unsigned(m.code) && m.code != "0" { causes.push("${m.mode}: nonzero exit") }
     if m.cleanup != "clean" { faults.push("${m.mode}: cleanup unconfirmed") }
     let seen = Set.new<str>()
     for effect in m.incidental {
@@ -192,7 +199,7 @@ priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
     let causes = Vec.new<str>()
-    let complete = end.state == "finished"
+    let complete = true
     let result = match end.state {
         "missing-tool" | "refused" => "BLOCKED",
         "not-run" => "NOT RUN",
@@ -215,14 +222,19 @@ priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
     let checked = Set.new<str>()
     let modes = Set.new<str>()
     for m in end.modes {
+        if m.scope != l.scope || m.binding != l.binding {
+            faults.push("mode completion identity mismatch")
+            continue
+        }
         if !modes.insert(m.mode.clone()) { faults.push("duplicate mode completion") }
         let found = false
         for mode in l.scenario.modes {
             if mode.id != m.mode { continue }
             found = true
+            let before = faults.len()
             inspect_run(m, mode, l.scenario.timeout_ns, mut faults, mut causes)
             if m.trace { let _ = traces.insert(m.mode.clone()) }
-            if !m.trace || m.cleanup != "clean" { complete = false }
+            if !m.trace || faults.len() != before { complete = false }
         }
         if !found { faults.push("unexpected mode completion") }
     }
@@ -241,19 +253,19 @@ priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
             }
         }
     }
-    if end.state == "finished" {
-        for m in l.scenario.modes {
-            if !modes.contains(m.id) {
-                faults.push("unchecked mode ${m.id}")
+    // Measure coverage independently of evaluator success. For example, a
+    // comparator can break after all observations have already arrived.
+    for m in l.scenario.modes {
+        if !modes.contains(m.id) && end.state == "finished" { faults.push("unchecked mode ${m.id}") }
+        if !traces.contains(m.id) {
+            complete = false
+            continue
+        }
+        for a in m.assertions {
+            let key = "${m.id}/${a.id}"
+            if !checked.contains(key) {
+                if end.state == "finished" { faults.push("unchecked $key") }
                 complete = false
-            }
-            if !traces.contains(m.id) { continue }
-            for a in m.assertions {
-                let key = "${m.id}/${a.id}"
-                if !checked.contains(key) {
-                    faults.push("unchecked $key")
-                    complete = false
-                }
             }
         }
     }
