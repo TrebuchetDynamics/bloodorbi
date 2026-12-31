@@ -76,6 +76,9 @@ not a per-test report from the command:
 
 ## Controls to carry forward
 
+Use the [pinned ORBI profiles](profiles.md) to distinguish public source
+and wheel observations from operator settings and corrected expectations.
+
 The [ORBI workflow](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/docs/workflow.mdx#L26-L45)
 at `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66` has a [review gate](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/review_merge.py#L489-L545)
 that rechecks the verdict head against the PR and defers for checks on a
