@@ -18,10 +18,12 @@ In a private, stable 0700 directory with `umask 077`, freeze the exact authored
 bytes as **authored-v1.json** independently of the generated manifest. Use
 regular files, no links or concurrent writers. Keep originals, the approved
 profile and the prior manifest outside adapter and candidate writes. The reader
-uses fixed leaves and bounded no-follow reads; it does not establish custody,
-verify approvals, publish files or protect a hostile parent directory. Follow
-the [local evidence decision](../decisions/evidence.md) for storage. Redirect
-only to a **new scratch file**, never an input or an authoritative snapshot.
+uses fixed leaves and bounded no-follow reads. It rejects files with multiple
+hard links: editing one name could silently change the other. It does not
+establish custody, verify approvals, publish files or protect a hostile parent
+directory. Follow the [local evidence decision](../decisions/evidence.md)
+for storage. Redirect only to a **new scratch file**, never an input or an
+authoritative snapshot.
 
 Synthetic example (one line, **no final newline**). `decision-1` and `trace-7`
 are fixture labels, not actual receipts. Here `select` is a synthetic selection
@@ -48,7 +50,8 @@ request; the observer records a hold and no claim.
   means restore the independent input, not reconstruct it from the proposal.
   `Rejected authored-v1.json case=007 field=revision` after changing the
   requirement means restore the original or obtain separate review and advance
-  the revision. Missing, unreadable, oversized, partial or undecodable input
+  the revision. For a linked file, restore separate single-link snapshots from
+  trusted storage. Missing, unreadable, oversized, partial or undecodable input
   cannot identify a case reliably. Diagnostics use only fixed sources, safe IDs
   and field names, never the invalid body. Discard scratch output on any failure.
 

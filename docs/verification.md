@@ -41,8 +41,9 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, eight native tests passed, deliberate refusals for a missing prior
-and a changed requirement at the same revision, then `OBCS reader smoke passed`.
+findings, eight native tests passed, deliberate refusals for a missing prior,
+hard-linked inputs and a changed requirement at the same revision, then
+`OBCS reader smoke passed`.
 See the [v1 authoring guide](obcs/scenarios.md) for recovery. To run only the
 schema vectors after bootstrap:
 

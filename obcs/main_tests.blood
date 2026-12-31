@@ -98,7 +98,10 @@ test "stable case bindings and adjacent unsigned study IDs survive a manifest" {
     let first = std.json.encode(original.cases[0])
     let other = first.replace("\"007\"", "\"008\"")
     let adjacent = other.replace("9007199254740993", "9007199254740992")
-    assert (try read_spec(GOLD.replace(first, "$first,$first"))).is_err()
+    let duplicate = GOLD.replace(first, "$first,$first")
+    assert (try read_spec(duplicate)).is_err()
+    let ambiguous = duplicate.replace("Hold λ😀", "")
+    assert (try read_spec(ambiguous)) is .Err(e) && e.id == "unknown" && e.field == "id"
     assert (try read_spec(GOLD.replace(first, "$first,$other"))).is_err()
     let raw = GOLD.replace(first, "$first,$adjacent")
     let pair = read_spec(raw)?
@@ -133,8 +136,10 @@ test "checked decimals have one spelling and inclusive integer bounds" {
         for n in ["0", "01", "18446744073709551616"] {
             assert (try read_spec(GOLD.replace(field, "$name:\"$n"))).is_err()
         }
-        let max = GOLD.replace(field, "$name:\"18446744073709551615")
-        assert std.json.encode(read_spec(max)?) == max
+        for bound in ["1", "18446744073709551615"] {
+            let raw = GOLD.replace(field, "$name:\"$bound")
+            assert std.json.encode(read_spec(raw)?) == raw
+        }
     }
 }
 
@@ -144,6 +149,12 @@ test "field and document caps count bytes, not characters" {
     }
     for id in ["", std.text.repeat("a", 65), "bad\\nid"] {
         assert (try read_spec(GOLD.replace("\"007\"", "\"$id\""))) is .Err(e) && e.id == "unknown"
+    }
+    let escaped = std.text.repeat(r#"\u0001"#, 512)
+    assert (try read_spec(GOLD.replace("Hold λ😀", "${escaped}x"))).is_err()
+    for value in ["x", escaped] {
+        let raw = GOLD.replace("Hold λ😀", value)
+        assert std.json.encode(read_spec(raw)?) == raw
     }
     let title = std.text.repeat("λ", 256)
     assert read_spec(GOLD.replace("Hold λ😀", title))?.cases[0].title == title

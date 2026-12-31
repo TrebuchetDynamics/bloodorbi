@@ -134,10 +134,13 @@ priv fn read_spec(raw: [u8]) -> Manifest fails { Invalid } {
     let .Ok(spec) = try std.json.decode_bytes<Manifest>(raw) else { fail unknown() }
     if spec.schema != "obcs-v1" { fail Invalid { id: "unknown", field: "schema" } }
     if spec.cases.is_empty() { fail Invalid { id: "unknown", field: "cases" } }
+    // Establish unambiguous identities before attributing field errors.
     let ids = Set.new<str>()
-    let studies = Set.new<str>()
     for c in spec.cases {
         if !token(c.id) || !ids.insert(c.id.clone()) { fail Invalid { id: "unknown", field: "id" } }
+    }
+    let studies = Set.new<str>()
+    for c in spec.cases {
         let field = case_field(c)
         if !field.is_empty() { fail Invalid { id: c.id.clone(), field } }
         if !studies.insert(c.study_id.clone()) { fail Invalid { id: c.id.clone(), field: "study_id" } }
@@ -178,6 +181,9 @@ priv fn compare(prior: Manifest, next: Manifest) fails { Invalid } {
 }
 
 priv fn load(path: str) -> Manifest needs { std.sys.Fs } fails { Invalid } {
+    // No-follow alone would let a hard-linked prior track edits to the proposal.
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { fail unknown() }
+    if st.nlink != 1 { fail unknown() }
     let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT) else { fail unknown() }
     read_spec(raw)?
 }
