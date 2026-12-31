@@ -90,6 +90,14 @@ mv saved packs-1/p.json
 touch packs-1/extra
 list_refused unexpected
 rm packs-1/extra
+# Linux permits non-UTF-8 leaves. A lossy directory listing hides this extra.
+extra=$(printf 'packs-1/\377.json')
+touch "$extra"
+list_refused unexpected
+rm "$extra"
+mv packs-1/p.json packs-1/other.json
+list_refused unexpected
+mv packs-1/other.json packs-1/p.json
 ln inventory-1.json alias
 list_refused links
 rm alias

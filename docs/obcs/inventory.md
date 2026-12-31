@@ -101,8 +101,11 @@ is at most 16,384 bytes. Before reading any manifests, check all declarations:
   concatenate or truncate. A zero-member set still requires an empty directory.
 - Every member declares a unique [v1 token](scenarios.md#wire-contract) `name`,
   matching `generation`, exact `bytes` and `sha256`. The only allowed entries
-  in `packs-N/` are those `name.json` leaves. Each is independently bounded,
-  checked and read as a nonempty v1 manifest. A single error rejects the set.
+  in `packs-N/` are those exact `name.json` leaves. Extra entries, even names
+  that are not UTF-8, reject the set. Stage only the private input directory:
+  Blood lists all directory entries in memory to check membership. Each file
+  is independently bounded, checked and read as a nonempty v1 manifest. A
+  single error rejects the set.
 - Bind each case ID once per generation across **all** packs. No other case
   may inherit its study. Check the #31 comparison rules by case even on file
   moves: same capability and study, no rollback or silent edits, retain mode

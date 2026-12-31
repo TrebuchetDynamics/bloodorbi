@@ -165,10 +165,16 @@ priv fn read_members(s: Snapshot) -> Vec<Located> needs { std.sys.Fs } fails { I
     let dir = "packs-${s.generation}"
     let .Ok(st) = try std.sys.Fs.lstat(dir) else { fail problem("directory") }
     if st.kind != .Dir { fail problem("directory") }
-    let .Ok(entries) = try std.sys.Fs.list(dir) else { fail problem("directory") }
-    // Each distinct, declared leaf must also open successfully below.
-    if entries.len() < s.members.len() { fail problem("missing") }
-    if entries.len() > s.members.len() { fail problem("unexpected") }
+    // Ordinary list skips non-UTF-8 leaves. Require the exact declared names,
+    // not just matching counts and successful path lookups.
+    let .Ok(listing) = try std.sys.Fs.list_lossless(dir) else { fail problem("directory") }
+    if !listing.invalid.is_empty() { fail problem("unexpected") }
+    let expected = Set.new<str>()
+    for m in s.members { let _ = expected.insert("${m.name}.json") }
+    for entry in listing.entries {
+        if !expected.remove(entry.name) { fail problem("unexpected") }
+    }
+    if !expected.is_empty() { fail problem("missing") }
     let cases = Vec.new<Located>()
     for m in s.members {
         let raw = pinned("$dir/${m.name}.json", m.sha256, m.bytes)?
