@@ -27,6 +27,7 @@ jobs:
           timeout 15 scripts/blood --help-all
           timeout 180 scripts/smoke
           timeout 300 scripts/verify
+          timeout 240 sh compat/data.sh
           git diff --check
           status=$(git status --porcelain)
           test -z "$status" || { echo "$status"; exit 1; }
