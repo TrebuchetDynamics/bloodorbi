@@ -59,8 +59,9 @@ installation receipt. Never substitute B1, a historical incident, release,
 then-current upstream, later supported version, candidate or self-hosted run.
 
 Revision = first 12 hex of SHA-256 of GitHub's UTF-8 issue `body` without an
-added newline. All are creation versions except **#102**: keep the 09:08:10
-original and the 09:38:24 edit `UCE_lAHOWoyXw88AAAABuXjeiM8AAAABbZrh6A`
+added newline. All are creation versions except **#102**: keep the pre-protocol
+09:08:10 original `039cf51a3969` and the post-boundary 09:38:24 edit
+`UCE_lAHOWoyXw88AAAABuXjeiM8AAAABbZrh6A`
 (compiler versus linker PATH, 1,536 MiB fixture cap and reserve checks),
 before ready. No other body edit or title change surfaced for these ten;
 no PR body edits surfaced. This identifies public text, not what a worker read.
@@ -121,7 +122,7 @@ Result links give the later ORBI message time, **not** the verdict time.
 ## Reconcile Git and GitHub
 
 **Forward:** start base → PR `Fixes` and run marker → ordered source commits
-→ final CI → reported review → merge. **Reverse:** walk every target merge
+→ final CI → merge → result reporting review. **Reverse:** walk every target merge
 back to its ordered parents (base first, final head second); walk each head
 back to base and match its PR, issue and run. Below, `commit:tree` uses
 unique prefixes. Each intermediate commit has the base as parent; the final
@@ -213,17 +214,18 @@ Synthetic controls, **not** additional observations:
 | Fail try 1; dispatch try 2, resume it, ingest the same retry and resume twice | Two attempts, one failure, one resume, at most one delivery. Deduplicate identical receipt IDs within project and attempt; quarantine conflicting copies. Do not deduplicate the genuine second dispatch. |
 | Matched claim 10:17:00, merge 10:18:08; another claim 10:18:30 observed running to A cutoff | First duration 68 s. Second censored at 30 s; a merge at 10:19:00 belongs to B as linked follow-up, not a new start. Without continued observation leave duration unknown. |
 
-From a full checkout, use `git --no-replace-objects log --reverse --format='%H %P %T %cI' 415f8129`
-and repeat with `--first-parent`. For each cut use `git rev-list --count 1f6b1fb8..CUT`
-and count `git ls-tree -r --name-only CUT` entries. For each merge M compare
-`git rev-parse M^1 M^2 M^2^{tree} M^{tree}` and inspect
-`git diff --numstat --no-renames --diff-algorithm=myers M^1 M`.
-For example, `test "$(git rev-parse a081f0bd^2)" = "$(git rev-parse 55899fe1)"`
-exits 0; replace the right-hand head as above and expect 1.
+From a full checkout, use `timeout 10 git --no-pager --no-replace-objects log --reverse --format='%H %P %T %cI' 415f8129`
+and repeat with `--first-parent`. For each cut use `timeout 10 git rev-list --count 1f6b1fb8..CUT`
+and count `timeout 10 git ls-tree -r --name-only CUT` entries. For each merge M compare
+`timeout 10 git rev-parse M^1 M^2 M^2^{tree} M^{tree}` and inspect
+`timeout 10 git --no-pager diff --numstat --no-renames --diff-algorithm=myers M^1 M`.
+For example, `timeout 10 git rev-parse a081f0bd^2 55899fe1` must succeed
+and print two identical IDs. Substitute `9ddec7e7` and the IDs differ:
+reject the match even though both objects resolve.
 
-Follow the links, or use read-only GitHub queries: `gh issue view 3 --json id,createdAt,closedAt,comments`,
-`gh pr view 6 --json id,body,baseRefOid,headRefOid,createdAt,mergedAt,mergeCommit,reviews`
-and `gh run view 52931632259 --json attempt,headSha,jobs,conclusion`.
+Follow the links, or use read-only GitHub queries: `timeout 20 gh issue view 3 --json id,createdAt,closedAt,comments`,
+`timeout 20 gh pr view 6 --json id,body,baseRefOid,headRefOid,createdAt,mergedAt,mergeCommit,reviews`
+and `timeout 20 gh run view 52931632259 --json attempt,headSha,jobs,conclusion`.
 Repeat per row and earlier job. Compare GitHub GraphQL `Issue.body` bytes,
 `timelineItems` label and rename events, issue/PR and comment `userContentEdits`
 (including original, `editedAt`, deletion state and role/phase), not just the
@@ -234,6 +236,22 @@ affected field and dependent judgments. Record source, row, UTC, bounded
 reason and missing range; do not retry a denied effect or publish raw logs.
 
 ## Controlled handoff, not a qualification
+
+Match the linked issues and PRs by GitHub node ID as well as number before
+import. A different ID blocks the join even if the title and run match.
+
+| Issue / PR | Issue `id` | PR `id` |
+|---|---|---|
+| #2 / none | `I_kwDOWoyXw88AAAABuWrPTQ` | n/a |
+| #3 / #6 | `I_kwDOWoyXw88AAAABuWtnmA` | `PR_kwDOWoyXw88AAAABbyVMrw` |
+| #4 / #45 | `I_kwDOWoyXw88AAAABuWtusA` | `PR_kwDOWoyXw88AAAABbyhhzw` |
+| #5 / #80 | `I_kwDOWoyXw88AAAABuWt2CA` | `PR_kwDOWoyXw88AAAABbysBiQ` |
+| #10 / #116 | `I_kwDOWoyXw88AAAABuW8ndQ` | `PR_kwDOWoyXw88AAAABby59Vg` |
+| #11 / #142 | `I_kwDOWoyXw88AAAABuW8xhg` | `PR_kwDOWoyXw88AAAABbzIf7g` |
+| #102 / #176 | `I_kwDOWoyXw88AAAABuXjeiA` | `PR_kwDOWoyXw88AAAABbzcgnQ` |
+| #21 / #228 | `I_kwDOWoyXw88AAAABuW-ZMg` | `PR_kwDOWoyXw88AAAABbzuKiw` |
+| #22 / #352 | `I_kwDOWoyXw88AAAABuW-izQ` | `PR_kwDOWoyXw88AAAABb4G4LQ` |
+| #23 / #353 | `I_kwDOWoyXw88AAAABuW-rwA` | `PR_kwDOWoyXw88AAAABb4X1zQ` |
 
 Keep this sanitized index and original public locators separate from protected
 receipts. Only after [#367 authority](https://github.com/TrebuchetDynamics/bloodorbi/issues/367)
@@ -254,8 +272,8 @@ effects to frozen rules, not to predecessor agreement.
 | Controls | What an independent observer should reject |
 |---|---|
 | L2 · L3 · L4 · G3 | Restart before ownership reconciliation; unreasoned or unbounded retries; pressure spilling into unrelated work or cleanup reserve; a resumed session counted as a fresh launch or unreaped after cancellation. |
-| H1 · H2 · H3 — [#60](https://github.com/TrebuchetDynamics/bloodorbi/issues/60) | Missing or out-of-scope diff, a local claim instead of independent required checks, or a green result after dropping a required test. |
-| I1 · I2 · I3 — [#62](https://github.com/TrebuchetDynamics/bloodorbi/issues/62) | Invalid or stale verdict, writer reviewing its own fix, or repeated repair without new evidence and a bound. Require isolated read-only review of the actual revision. |
+| H1 · H2 [#60](https://github.com/TrebuchetDynamics/bloodorbi/issues/60) · H3 [#61](https://github.com/TrebuchetDynamics/bloodorbi/issues/61) | Missing or out-of-scope diff, a local claim instead of independent required checks, or a green result after dropping a required test. |
+| I1 · I2 [#62](https://github.com/TrebuchetDynamics/bloodorbi/issues/62) · I3 [#63](https://github.com/TrebuchetDynamics/bloodorbi/issues/63) | Invalid or stale verdict, writer reviewing its own fix, or repeated repair without new evidence and a bound. Require isolated read-only review of the actual revision. |
 | J1 · J3 · O1 | Unaccounted API attempts or ignored cooldown, merge on empty/stale checks or absent owner approval, judgment on a missing page. |
 | G5 · M4 | Unpriced usage counted as free, duplicate billing, or a hard stop leaving owned descendants running. |
 | O4 · P1 — [#77](https://github.com/TrebuchetDynamics/bloodorbi/issues/77), [#78](https://github.com/TrebuchetDynamics/bloodorbi/issues/78) | Lost failures, changed cohorts or defects inferred from edits; orphan implementation, mismatched integration or attribution by author string. |
