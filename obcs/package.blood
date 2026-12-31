@@ -1,0 +1,5 @@
+Package {
+    name: "obcs"
+    entry: "bloodorbi.obcs.main"
+    caps: [.Env, .Fs, .Stdio]
+}

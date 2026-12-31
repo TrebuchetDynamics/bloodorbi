@@ -40,9 +40,13 @@ another row. Even `main` → `scheduling` is future work.
 | succession | domain | Candidate digest and external qualification receipt → check identity and report readiness or hold; cannot promote. |
 | obcs | none | Frozen fixtures, candidate executable and independently observed effects → external qualification record. |
 
-**Exception: `obcs` is outside the application.** Plan a sibling
-`obcs/package.blood` with its own entry, tests, dependencies and build. It
-must build without `bloodorbi/` present. Exchange versioned public data and
+**Exception: `obcs` is outside the application.** The sibling
+[package](../../obcs/package.blood) has its own entry `bloodorbi.obcs.main`,
+Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
+[main.blood](../../obcs/main.blood) reads [v1 scenarios](../obcs/scenarios.md);
+[main_tests.blood](../../obcs/main_tests.blood) checks the wire contract.
+It must build without `bloodorbi/` present. Evaluation remains planned.
+Exchange versioned public data and
 invoke the artifact as a black box in isolation. Neither build links the
 other, even for domain types or expected results. An independent evaluator
 controls the [frozen suite, scoring and evidence](../obcs/reference-testing.md)
@@ -153,9 +157,10 @@ transactional recording around each effect. The GitHub peer is simulated.
 
 Run the [native clean run](../verification.md#clean-run) and the following
 block from the root. This offline shell check compares Markdown with the
-#5 package inventory, allowed call directions and both example routes. It
-checks documentation, not Blood semantics, containment or OBCS. Update the
-inventory deliberately when implementing an owner.
+exact package inventory, allowed call directions and both example routes.
+It checks layout, not Blood semantics or containment. Update the inventory
+deliberately when implementing an owner. The separate reader check stages
+only `obcs/` in a disposable workspace and uses the pinned launcher.
 
 ```sh
 (
@@ -166,11 +171,23 @@ grep -Fxq '    entry: "bloodorbi.main"' bloodorbi/package.blood
 grep -Fxq '    caps: [.Env, .Stdio]' bloodorbi/package.blood
 grep -Fxq 'namespace bloodorbi' bloodorbi/main.blood
 grep -Fxq '  deps: []' bloodorbi/package.lock
-files=$(git ls-files -- bloodorbi obcs)
-test "$files" = 'bloodorbi/main.blood
+grep -Fxq '    entry: "bloodorbi.obcs.main"' obcs/package.blood
+grep -Fxq '    caps: [.Env, .Fs, .Stdio]' obcs/package.blood
+grep -Fxq 'namespace bloodorbi.obcs' obcs/main.blood
+grep -Fxq '  deps: []' obcs/package.lock
+inventory() {
+  files=$(git ls-files -- bloodorbi obcs) || return 1
+  extra=$(git ls-files --others -- bloodorbi obcs) || return 1
+  test -z "$extra" && test "$files" = 'bloodorbi/main.blood
 bloodorbi/main_tests.blood
 bloodorbi/package.blood
-bloodorbi/package.lock' || { echo 'Recheck the package inventory'; exit 1; }
+bloodorbi/package.lock
+obcs/main.blood
+obcs/main_tests.blood
+obcs/package.blood
+obcs/package.lock' || { echo 'Recheck the package inventory'; return 1; }
+}
+inventory
 check() {
   awk -F ' *[|] *' '
     function reject(reason) { print "Rejected:", reason; bad=1; exit 1 }
@@ -196,8 +213,21 @@ check() {
 }
 check "$doc"
 mkdir -p .orbi
-bad=$(mktemp .orbi/boundary.XXXXXX)
-trap 'rm -f "$bad"' EXIT
+trial=$(mktemp -d .orbi/boundary.XXXXXX)
+trap 'rm -rf "$trial"' EXIT
+cp -R bloodorbi obcs "$trial/"
+(
+  cd "$trial"
+  git init -q
+  git add bloodorbi obcs
+  inventory
+  for package in bloodorbi obcs; do
+    touch "$package/unlisted.blood"
+    if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
+    rm "$package/unlisted.blood"
+  done
+)
+bad=$trial/changed
 for mutation in 's/^| opencode | domain |/| opencode | scheduling |/' '/^| policy |/d'; do
   sed "$mutation" "$doc" >"$bad"
   if check "$bad"; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -206,8 +236,11 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 including `Rejected: opencode -> scheduling` and
-`Rejected: missing policy` (each modified copy exits 1 and is discarded).
+Expect exit 0 including two `Recheck the package inventory` messages,
+`Rejected: opencode -> scheduling` and `Rejected: missing policy` (each
+modified copy fails with status 1 and is discarded). Run
+`timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
+expect `OBCS reader smoke passed`.
 For a real rejection, remove the reverse call or restore the missing owner;
 do not grant the engine control to make a diagram pass.
 
