@@ -1,0 +1,5 @@
+Package {
+    name: "data-probe"
+    entry: "bloodorbi.data.main"
+    caps: [.Fs, .Clock, .Stdio, .Process, .Env]
+}
