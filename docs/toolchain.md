@@ -2,6 +2,10 @@
 
 Use Linux x86-64 with an [x86-64-v3 CPU and glibc 2.27+](https://github.com/anomalyco/blood/blob/c3b7430d145ebedb7248e0b92a86780d14c8c211/skills/blood/SKILL.md#install). Other architectures, musl, macOS and Windows are unsupported. Use a writable, executable checkout, `/bin/sh`, Git, curl with HTTPS and CA certificates, GNU tar, gzip, coreutils, findutils, awk, grep and sed (as on Ubuntu 24.04). Allow about 1 GiB free including the smoke test. No system Blood or GitHub login is needed.
 
+For autonomous deliveries, use the [retained-work admission budget](research/storage.md#how-much-space-must-survive-a-retained-delivery)
+in addition to these installation prerequisites. A successful bootstrap does
+not establish room for verification, evidence or recovery.
+
 From the repository root:
 
 ```sh
