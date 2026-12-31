@@ -156,16 +156,19 @@ empty tree, no entries and no diff records. Both Git dates are 07:58:51Z.
 in that receipt. **Audit** is one later operations result, not authorship
 proof or a second initialization. Together: zero implementation, integration
 or verified delivery; no construction attempts, reliability undefined.
+The audit reports no content incidents, but does not establish a complete
+human decision history. Both decision counts remain `unknown`.
 
 All times below are on 2026-12-31 UTC, window [07:58:51Z, 09:00:00Z).
 Only the first two rows are observations. The remaining rows form a separate
 synthetic exercise, not additions to repository history. Event rows show
-attempt outcomes at completion, or start time for the open attempt.
+the observation time for unknown outcomes, start for open attempts and
+completion for terminal attempts.
 
 | Case | UTC | Admin | Source | Integration | Verified | Decisions | Incidents | Attempt | USD | New IDs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| Root | 07:58:51Z | 1 | 0 | 0 | 0 | 0 | 0 | none | unknown | n/a |
-| Audit | 08:12:46Z | 0 | 0 | 0 | 0 | 0 | 0 | ops | unknown | n/a |
+| Root | 07:58:51Z | 1 | 0 | 0 | 0 | unknown | 0 | none | unknown | n/a |
+| Audit | 08:12:46Z | 0 | 0 | 0 | 0 | unknown | 0 | ops | unknown | n/a |
 | Empty | 08:20:00Z | 1 | 0 | 0 | 0 | 0 | 0 | none | 0 | 0 |
 | Fail | 08:25:00Z | 0 | 1 | 0 | 0 | 0 | 0 | failed | 2 | 0 |
 | Decide | 08:30:00Z | 0 | 0 | 0 | 0 | 1 | 0 | none | 0 | 0 |
@@ -175,15 +178,17 @@ attempt outcomes at completion, or start time for the open attempt.
 | Cut | 09:00:00Z | 0 | 0 | 0 | 0 | 1 | 0 | none | 0 | 0 |
 
 - **Empty** is another unsigned, zero-file initialization in the exercise:
-  no implementation credit. **Fail** adds source A but fails a test. A retry
-  begins at 08:28Z. At 08:30Z a human directs a correction (**Decide**);
-  **Repair** adds B, passes independent checks and review, then lands A+B
-  as one matching squash. Two source commits, one integration, one assisted
-  delivery, zero unassisted. A target diff of +12/−4 and test IDs `{a,b}`
-  becoming `{b,c,d}` give 12 additions, 4 deletions, 2 tests added, 1 removed.
-- **Orphan** is source C with a billing receipt but missing PR: one incident,
-  attribution and outcome unknown, no credit. **Open** is censored at 600
-  seconds. **Cut** is a decision exactly at cutoff, counted next window.
+  no implementation credit. **Fail** starts at 08:21Z, adds source A and
+  fails a test. A retry begins at 08:28Z. At 08:30Z a human directs a
+  correction (**Decide**). **Repair** adds B, passes independent checks
+  and review, then lands A+B as one matching squash. Two source commits,
+  one integration, one assisted delivery, zero unassisted. A target diff of
+  +12/−4 and test IDs `{a,b}` becoming `{b,c,d}` give 12 additions,
+  4 deletions, 2 tests added, 1 removed.
+- **Orphan** has a dispatch receipt at 08:42Z. Source C has a billing receipt
+  but no PR at 08:45Z: one incident, attribution and outcome unknown,
+  no credit. **Open** is censored at 600 seconds. **Cut** is a decision
+  exactly at cutoff, counted next window.
 - Synthetic totals: 1 administrative event, 3 source commits, 1 integration,
   1 verified delivery, 0 reverts, 1 decision, 1 incident. Reliability **1/2**
   (first try failed), plus 1 unknown and 1 open. Suppose the repair proves
@@ -209,21 +214,32 @@ doc=docs/research/construction.md
 root=1f6b1fb8c31daa46afedbb353d9c252851753255
 stamp=$(date -u -d '2026-12-31T07:58:51Z' +%s)
 meta=$(timeout 10 git --no-replace-objects show -s --format='%P:%T:%at:%ct:%G?' "$root")
-test "$meta" = ":4b825dc642cb6eb9a060e54bf8d69288fbee4904:$stamp:$stamp:N"
+test "$meta" = ":4b825dc642cb6eb9a060e54bf8d69288fbee4904:$stamp:$stamp:N" || {
+  echo 'Rejected: compare root metadata with the published audit' >&2
+  exit 1
+}
 check() {
-  awk -F ' *[|] *' '
+  timeout 10 awk -F ' *[|] *' '
     function reject(why) { print "Rejected:", why; bad=1; exit 1 }
     function ratio(n,d) { return d ? n/d : "undefined" }
-    BEGIN { split("Root Audit Empty Fail Decide Repair Orphan Open Cut", cases, " ") }
+    BEGIN {
+      split("Root Audit Empty Fail Decide Repair Orphan Open Cut", cases, " ")
+      split("07:58:51Z 08:12:46Z 08:20:00Z 08:25:00Z 08:30:00Z 08:40:00Z 08:45:00Z 08:50:00Z 09:00:00Z", times, " ")
+      split("none ops none failed none passed unknown open none", attempts, " ")
+    }
     /^\| / && $2 != "Case" && $2 !~ /^-/ {
-      if (NF != 13 || $2 != cases[++rows] || $3 <= prev ||
-          $3 !~ /^0[7-9]:[0-5][0-9]:[0-5][0-9]Z$/) reject("row " $2)
-      prev=$3
+      if (NF != 13 || $2 != cases[++rows] || $3 != times[rows] ||
+          $10 != attempts[rows]) reject("row " $2)
+      if (rows <= 2) {
+        if ($4 != ($2 == "Root") || $5 != 0 || $6 != 0 || $7 != 0 ||
+            $8 != "unknown" || $9 != 0 || $11 != "unknown" || $12 != "n/a") reject($2)
+        next
+      }
       for (i=4;i<=9;i++) if ($i !~ /^[01]$/) reject($2)
-      if ($2 == "Root" && ($3 != "07:58:51Z" || $4 != 1 || $5+$6+$7+$8+$9 != 0)) reject($2)
-      if ($2 == "Audit" && ($3 != "08:12:46Z" || $4+$5+$6+$7+$8+$9 != 0)) reject($2)
-      if (rows <= 2 || $3 >= "09:00:00Z") next
-      if ($2 == "Open" && $3 != "08:50:00Z") reject($2)
+      if ($3 >= "09:00:00Z") {
+        if ($8 != 1) reject($2)
+        next
+      }
       if ($4 != ($2 == "Empty") || $5 != ($2 ~ /^(Fail|Repair|Orphan)$/) ||
           $6 != ($2 == "Repair") || $7 != $6 || $8 != ($2 == "Decide") ||
           $9 != ($2 == "Orphan") || $11 !~ /^[0-9]+$/ || $12 != 2*$7) reject($2)
@@ -232,7 +248,7 @@ check() {
     }
     END {
       if (bad) exit 1
-      if (rows != 9 || prev != "09:00:00Z" || admin != 1 || files != 3 || integrations != 1 ||
+      if (rows != 9 || admin != 1 || files != 3 || integrations != 1 ||
           verified != 1 || decisions != 1 || incidents != 1 || outcomes["open"] != 1 ||
           outcomes["unknown"] != 1 || outcomes["passed"] != 1 || outcomes["failed"] != 1 ||
           ratio(verified,verified+outcomes["failed"]) != 0.5 || ratio(ids,3) != 2/3 ||
