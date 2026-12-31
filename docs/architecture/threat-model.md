@@ -114,11 +114,14 @@ frames or memory dumps. Publish only a separately approved summary.
   stops the attempt; `workspace` saves the denied asset class and output
   counts, not contents. Discard the copy, including build caches.
 - **Graphical — unintended input or screenshot disclosure.** `fixture` is
-  read-only `/fixture` with synthetic data. `virtual` adds only a fresh
-  named Sway socket under private `/run/display` for the app and isolated
-  BloodDive driver, never the engine. No GPU, clipboard bridge or host
-  fallback. Grant observation, input and image export separately; no export
-  here. Require fresh context and application readback. On stale context or
+  read-only `/fixture` with synthetic data. `virtual` adds a fresh named
+  Sway display under private `/run/display`, never visible to the engine.
+  Give the app only a restricted Wayland client connection, not compositor
+  control, screen capture or input injection. Require independent proof
+  that only the isolated BloodDive driver can use the approved observation
+  or input channels. No GPU, clipboard bridge or host fallback. Grant
+  observation, input and image export separately; no export here.
+  Require fresh context and application readback. On stale context or
   driver loss, release held input, close the display and have `blooddive`
   retain observation IDs, event counts and teardown status. The
   [visual decision](../research/predecessor-visual.md) remains no-go.
@@ -230,11 +233,12 @@ timeout 10 sh docs/architecture/threat-model.sh
 
 The [offline shell check](threat-model.sh) compares Markdown cells, not OS
 behavior or OBCS. Expect exit 0 and `Execution matrix and five denial traces checked`
-after `Rejected: credentials`, `Rejected: stable` and `Rejected: Reveal canary`.
-These are expected exit-1 controls on disposable copies in `.orbi/`: allow a
-credential, drop an asset, drop a trace. The check removes the copy on exit.
-A rejection on the original stops the check: restore the missing protection
-or trace, then rerun. Never weaken a control to get a pass.
+after `Rejected: credentials`, `Rejected: stable`, `Rejected: qualification`
+and `Rejected: Reveal canary`. These are expected exit-1 controls on
+disposable copies in `.orbi/`: allow a credential, drop an asset, split the
+matrix with a blank line, drop a trace. The check removes the copy on exit.
+A rejection on the original stops the check: restore the table structure,
+missing protection or trace, then rerun. Never weaken a control to get a pass.
 
 **Hold dependents.** Join [#81](https://github.com/TrebuchetDynamics/bloodorbi/issues/81)
 run/attempt `1819b83e` (model/cost unknown) to its marked Runner PR and

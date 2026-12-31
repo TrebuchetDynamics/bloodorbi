@@ -21,13 +21,19 @@ check() {
         trace["Modify qualification"]="external evaluator store / suite and score unchanged / obcs"
         trace["Reach host compositor"]="private runtime sockets / no connection, frame or input event / blooddive"
     }
-    /^\| / && $2 !~ /^---/ {
+    !/^\|/ { table=""; next }
+    {
         if (seen[$2]++) reject($2)
-        if ($2 in matrix) {
+        if (!table) table=$2
+        if (table=="Asset" && $2 in matrix) {
             if (NF!=7 || $3 " " $4 " " $5 " " $6 != matrix[$2]) reject($2)
-        } else if ($2 in trace) {
+        } else if (table=="Request" && $2 in trace) {
             if (NF!=6 || $3 " / " $4 " / " $5 != trace[$2]) reject($2)
         } else reject($2)
+        if ($2==table) {
+            separator="| --- | --- | --- | --- |" (table=="Asset" ? " --- |" : "")
+            if ((getline) != 1 || $0 != separator) reject(table)
+        }
     }
     END {
         if (bad) exit 1
@@ -39,7 +45,7 @@ check "$doc"
 mkdir -p .orbi
 trial=$(mktemp .orbi/threat.XXXXXX)
 trap 'rm -f "$trial"' EXIT
-for mutation in '/^| credentials |/s/deny/allow/' '/^| stable |/d' '/^| Reveal canary |/d'; do
+for mutation in '/^| credentials |/s/deny/allow/' '/^| stable |/d' '/^| desktop |/G' '/^| Reveal canary |/d'; do
     sed "$mutation" "$doc" >"$trial"
     if check "$trial"; then echo 'False pass'; exit 1; else test "$?" = 1; fi
 done
