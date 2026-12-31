@@ -98,13 +98,15 @@ new pins, dates, evidence and affected strata; append, never replace.
 | Same controls and independently attested pair | Eligible for controlled evaluation only, not automatic credit. B1 cannot enter by assumption. |
 
 **Synthetic check (not measurements).** A and B both report `0.7.95` at R.
-Suppose each has 24/24 receipts and only field 06 differs: A inherits 168 h,
+Suppose each has 24/24 receipts. Only retention changes: A inherits 168 h,
 B overrides to 24 h. Outside pressure a 48-hour closed scene is below A's
-age threshold but above B's. **Split** the memory and scheduling rows even
-at equal completeness. Reset the scenes and match retention before resampling.
+age threshold but above B's. Record the host override (04) and effective
+retention (06). **Split** CPU, memory and scheduling rows even at equal
+completeness, plus any GitHub reads affected by retained state. Reset the
+scenes and match retention before resampling.
 Now remove B's cache receipt: **23/24**, `HOLD B: 16 cache state unknown`.
-Restore the original evidence or
-start a new controlled pair; a warm rerun cannot repair the old observation.
+Restore the original evidence or start a new controlled pair; a warm rerun
+cannot repair the old observation.
 
 ## Proposed independent assertions, not passes
 
