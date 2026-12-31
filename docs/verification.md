@@ -41,11 +41,13 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, eight native tests passed, deliberate refusals for a missing prior,
+findings, 22 native tests passed (eight reader, 14 synthetic result ledger;
+none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`.
-See the [v1 authoring guide](obcs/scenarios.md) for recovery. To run only the
-schema vectors after bootstrap:
+See the [v1 authoring guide](obcs/scenarios.md) for reader recovery and the
+[result precedence table](obcs/results.md) for ledger controls. To run just
+the package's native vectors after bootstrap:
 
 ```sh
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native)

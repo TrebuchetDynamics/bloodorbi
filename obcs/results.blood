@@ -1,0 +1,287 @@
+namespace bloodorbi.obcs
+
+// Frozen by the evaluator. A known reference defect is not a candidate rule.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Profile { name: str, host: str, defect_mode: str, defect_assertion: str, defect_outcome: str }
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+priv struct Scope {
+    manifest_sha256: str, profile_sha256: str, profile: str, study_id: str,
+    case_id: str, revision: str, fixture: str
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+priv struct Binding { run: str, attempt: str, arm: str, instance: str }
+
+@derive(std.Json)
+priv struct Approval {
+    manifest_sha256: str, profile_sha256: str, case_id: str, revision: str,
+    mode: str, decision: str, witness: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Receipt {
+    scope: Scope, binding: Binding, mode: str, assertion: str, sequence: str, wall_ns: str,
+    effect: str, actual: str, observation: str
+}
+
+@derive(std.Json)
+priv struct Original { sequence: str, hex: str, truncated: bool }
+
+@derive(std.Json)
+priv struct Ledger {
+    scenario: Scenario, profile: Profile, scope: Scope, binding: Binding, approvals: Vec<Approval>,
+    originals: Vec<Original>, observations: Vec<Receipt>, regression: bool, faults: Vec<str>
+}
+
+priv struct Runner { attempts: Set<str>, instances: Set<str> }
+
+priv fn new_runner() -> Runner { Runner { attempts: Set.new<str>(), instances: Set.new<str>() } }
+
+priv fn approved(c: Scenario, scope: Scope, approvals: Vec<Approval>) -> bool {
+    if approvals.len() != c.exclusions.len() { return false }
+    for x in c.exclusions {
+        let found = false
+        for a in approvals {
+            if a.mode == x.mode && a.decision == x.decision && token(a.witness) &&
+                a.manifest_sha256 == scope.manifest_sha256 && a.profile_sha256 == scope.profile_sha256 &&
+                a.case_id == c.id && a.revision == c.revision { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn assertion_at(c: Scenario, mode: str, id: str) -> Option<Assertion> {
+    for m in c.modes {
+        if m.id != mode { continue }
+        for a in m.assertions { if a.id == id { return .Some(a.clone()) } }
+    }
+    .None
+}
+
+priv fn violates(a: Assertion, actual: str) -> bool {
+    if a.predicate == "never" { return actual == "seen" }
+    actual == "absent" || actual == "before" || actual == "repeated"
+}
+
+priv fn valid_profile(c: Scenario, p: Profile) -> bool {
+    if p.name != c.profile || !text(p.host) { return false }
+    if p.defect_mode.is_empty() { return p.defect_assertion.is_empty() && p.defect_outcome.is_empty() }
+    assertion_at(c, p.defect_mode, p.defect_assertion) is .Some(a) && violates(a, p.defect_outcome)
+}
+
+// The runner supplies the binding and independent register snapshot BEFORE
+// invocation. A faulty preflight forbids dispatch but can still log evidence.
+priv fn prepare(mut r: Runner, manifest: [u8], profile: [u8], b: Binding, approvals: Vec<Approval>) -> Ledger fails { Invalid } {
+    let spec = read_spec(manifest)?
+    if spec.cases.len() != 1 || profile.len > LIMIT { fail unknown() }
+    let c = spec.cases[0].clone()
+    let .Ok(p) = try std.json.decode_bytes<Profile>(profile) else { fail unknown() }
+    if !std.bytes.eq(profile, std.json.encode(p)) || !valid_profile(c, p) { fail unknown() }
+    let scope = Scope { manifest_sha256: std.enc.hex_32(std.crypto.sha256(manifest)),
+        profile_sha256: std.enc.hex_32(std.crypto.sha256(profile)), profile: c.profile.clone(),
+        study_id: c.study_id.clone(), case_id: c.id.clone(), revision: c.revision.clone(), fixture: c.fixture.clone() }
+    let faults = Vec.new<str>()
+    let attempt = "${b.run}:${b.arm}:${b.attempt}"
+    if !token(b.run) || !token(b.attempt) || !token(b.instance) || (b.arm != "candidate" && b.arm != "reference") ||
+        r.attempts.contains(attempt) || r.instances.contains(b.instance) {
+        faults.push("invalid or reused runner binding")
+    } else {
+        let _ = r.attempts.insert(attempt)
+        let _ = r.instances.insert(b.instance.clone())
+    }
+    if !approved(c, scope, approvals) { faults.push("missing or mismatched exclusion approval") }
+    Ledger { scenario: c, profile: p, scope, binding: b.clone(), approvals: approvals.clone(),
+        originals: [], observations: [], regression: false, faults }
+}
+
+priv fn receipt_error(l: Ledger, o: Receipt) -> str {
+    if o.scope != l.scope || o.binding != l.binding { return "receipt identity mismatch" }
+    let .Some(a) = assertion_at(l.scenario, o.mode, o.assertion) else { return "unexpected mode or assertion" }
+    if !wall(o.wall_ns) || !unsigned(o.sequence) || !text(o.observation) || a.effect != o.effect {
+        return "invalid observation fields"
+    }
+    let satisfied = if a.predicate == "once" { "once-after" } else { "absent" }
+    if o.actual != satisfied && !violates(a, o.actual) { return "invalid predicate outcome" }
+    ""
+}
+
+// Assign causal slots before decoding. A damaged frame still occupies its
+// slot; exact retransmission does not. Never deduplicate on a truncated prefix.
+priv fn observe(mut l: Ledger, raw: [u8]) {
+    let truncated = raw.len > LIMIT
+    let hex = std.enc.hex_str(raw[0..std.num.min(raw.len, LIMIT)])
+    if !truncated {
+        for prior in l.originals { if !prior.truncated && prior.hex == hex { return } }
+    }
+    let sequence = "${l.originals.len() + 1}"
+    l.originals.push(Original { sequence: sequence.clone(), hex, truncated })
+    if truncated {
+        l.faults.push("oversized receipt")
+        return
+    }
+    let .Ok(o) = try std.json.decode_bytes<Receipt>(raw) else {
+        l.faults.push("malformed receipt")
+        return
+    }
+    if !std.bytes.eq(raw, std.json.encode(o)) {
+        l.faults.push("noncanonical receipt")
+        return
+    }
+    let error = receipt_error(l, o)
+    if !error.is_empty() {
+        l.faults.push(error)
+        return
+    }
+    if o.sequence != sequence {
+        l.faults.push("wrong observation sequence")
+        return
+    }
+    for prior in l.observations {
+        if prior.mode == o.mode && prior.assertion == o.assertion { l.faults.push("conflicting receipt") }
+    }
+    let n = l.observations.len()
+    if n > 0 {
+        let now: Option<i64> = try std.num.parse_i64(o.wall_ns)
+        let previous: Option<i64> = try std.num.parse_i64(l.observations[n - 1].wall_ns)
+        if now is .Some(t) && previous is .Some(last) && t < last { l.regression = true }
+    }
+    l.observations.push(o)
+}
+
+@derive(std.Json)
+priv struct ModeRun {
+    mode: str, command: str, status: str, code: str, elapsed_ns: str, trace: bool, cleanup: str, incidental: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Completion { state: str, reason: str, modes: Vec<ModeRun> }
+
+@derive(std.Json)
+priv struct Report { ledger: Ledger, completion: Completion, result: str, evidence: str, causes: Vec<str> }
+
+// These are independent observer facts, not output parsed from a candidate.
+priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mut causes: Vec<str>) {
+    if !text(m.command) || !unsigned(m.code) || !unsigned(m.elapsed_ns) ||
+        (m.status != "exit" && m.status != "signal" && m.status != "timeout") {
+        faults.push("invalid command record")
+    } else {
+        if m.status == "timeout" || m.elapsed_ns.len() > limit.len() ||
+            (m.elapsed_ns.len() == limit.len() && m.elapsed_ns > limit) {
+            causes.push("${m.mode}: deadline exceeded")
+        }
+        if m.status == "signal" { causes.push("${m.mode}: premature death") }
+        if m.status == "exit" && m.code != "0" { causes.push("${m.mode}: nonzero exit") }
+    }
+    if m.cleanup != "clean" { faults.push("${m.mode}: cleanup unconfirmed") }
+    let seen = Set.new<str>()
+    for effect in m.incidental {
+        if !token(effect) { faults.push("malformed effect") }
+        else if !mode.allowed.contains(effect) || !seen.insert(effect.clone()) {
+            causes.push("${m.mode}: unexpected effect $effect")
+        }
+    }
+}
+
+priv fn conclude(l: Ledger, end: Completion) -> Report {
+    let ledger = l.clone()
+    let faults = l.faults.clone()
+    let causes = Vec.new<str>()
+    let complete = end.state == "finished"
+    let result = match end.state {
+        "missing-tool" | "refused" => "BLOCKED",
+        "not-run" => "NOT RUN",
+        "skipped" => "SKIPPED",
+        "finished" => "PASS",
+        "harness-error" | "comparator-error" => {
+            faults.push(end.state.clone())
+            "ERROR"
+        },
+        _ => {
+            faults.push("unknown execution state")
+            "ERROR"
+        }
+    }
+    if !text(end.reason) { faults.push("missing execution reason") }
+    if result != "PASS" && result != "ERROR" && (!end.modes.is_empty() || !l.originals.is_empty()) {
+        faults.push("evidence for unstarted case")
+    }
+    let traces = Set.new<str>()
+    let checked = Set.new<str>()
+    let modes = Set.new<str>()
+    for m in end.modes {
+        if !modes.insert(m.mode.clone()) { faults.push("duplicate mode completion") }
+        let found = false
+        for mode in l.scenario.modes {
+            if mode.id != m.mode { continue }
+            found = true
+            inspect_run(m, mode, l.scenario.timeout_ns, mut faults, mut causes)
+            if m.trace { let _ = traces.insert(m.mode.clone()) }
+            if !m.trace || m.cleanup != "clean" { complete = false }
+        }
+        if !found { faults.push("unexpected mode completion") }
+    }
+    let p = l.profile.clone()
+    let expected = false
+    for o in l.observations {
+        let key = "${o.mode}/${o.assertion}"
+        let _ = checked.insert(key.clone())
+        // Absence is only demonstrable on a complete trace. A witnessed
+        // violation stands even if cleanup, a different check or the tool failed.
+        if o.actual == "absent" && !traces.contains(o.mode) { continue }
+        if assertion_at(l.scenario, o.mode, o.assertion) is .Some(a) && violates(a, o.actual) {
+            causes.push("$key: ${o.actual}")
+            if o.mode == p.defect_mode && o.assertion == p.defect_assertion && o.actual == p.defect_outcome {
+                expected = true
+            }
+        }
+    }
+    if end.state == "finished" {
+        for m in l.scenario.modes {
+            if !modes.contains(m.id) {
+                faults.push("unchecked mode ${m.id}")
+                complete = false
+            }
+            if !traces.contains(m.id) { continue }
+            for a in m.assertions {
+                let key = "${m.id}/${a.id}"
+                if !checked.contains(key) {
+                    faults.push("unchecked $key")
+                    complete = false
+                }
+            }
+        }
+    }
+    let reference = l.binding.arm == "reference"
+    if !causes.is_empty() {
+        if !reference { result = "FAIL" }
+        else if expected && causes.len() == 1 { result = "EXPECTED REFERENCE FAILURE" }
+        else { result = "UNEXPECTED REFERENCE FAILURE" }
+    } else if !faults.is_empty() { result = "ERROR" }
+    else if result == "PASS" && !complete {
+        result = "BLOCKED"
+        causes.push("missing trace")
+    }
+    else if result == "PASS" && reference && !p.defect_mode.is_empty() { result = "UNEXPECTED REFERENCE PASS" }
+    ledger.faults = faults
+    let evidence = if complete { "COMPLETE" } else { "INCONCLUSIVE" }
+    Report { ledger, completion: end.clone(), result, evidence, causes }
+}
+
+// A pair summary never replaces either attempt or schedules another one.
+priv fn repeat_result(first: Report, next: Report) -> str {
+    let a = first.ledger.binding.clone()
+    let b = next.ledger.binding.clone()
+    if first.ledger.scope != next.ledger.scope || a.arm != b.arm ||
+        first.evidence != "COMPLETE" || next.evidence != "COMPLETE" ||
+        !first.ledger.faults.is_empty() || !next.ledger.faults.is_empty() { return "ERROR" }
+    if a == b && std.json.encode(first) == std.json.encode(next) { return first.result.clone() }
+    if a.instance == b.instance || (a.run == b.run && a.attempt == b.attempt) { return "ERROR" }
+    if first.result != next.result || first.causes != next.causes { return "FLAKY" }
+    first.result.clone()
+}
