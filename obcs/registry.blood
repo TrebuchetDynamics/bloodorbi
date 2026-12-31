@@ -1,0 +1,295 @@
+namespace bloodorbi.obcs
+
+@derive(std.Json)
+priv struct Link {
+    generation: u64, member: str, case_id: str, revision: str, study_id: str,
+    traces: Vec<str>, retired: bool
+}
+
+@derive(std.Json)
+priv struct Row {
+    id: str, category: str, title: str, owner: str, priority: str, intent: str,
+    escape_velocity: bool, gap: bool, current: Vec<Link>, historical: Vec<Link>
+}
+
+// Planning intent, not an approved difference or a case classification.
+priv struct Planning { category: str, title: str, priority: str }
+
+priv fn plan(id: str, p: Planning) -> Row {
+    let owner = match id {
+        "A2" => "#35",
+        "G1" | "G2" | "G6" => "#57",
+        "P2" | "O4" => "#32",
+        _ => "unknown"
+    }
+    let intent = match id {
+        "G6" => "INTENTIONALLY INCOMPATIBLE",
+        "G1" | "G2" | "P2" | "O4" => "EXTENDED",
+        _ => if p.priority == "F" { "DEFERRED" } else { "UNRESOLVED" }
+    }
+    Row { id: id.clone(), category: p.category.clone(), title: p.title.clone(), owner,
+        priority: p.priority.clone(), intent, escape_velocity: p.priority != "F",
+        gap: true, current: [], historical: [] }
+}
+
+priv fn catalog() -> Vec<Row> {
+    [
+        plan("A1", category: "installation", title: "installation and setup", priority: "C"),
+        plan("A2", category: "installation", title: "version and diagnostics", priority: "M"),
+        plan("A3", category: "installation", title: "command safety", priority: "C"),
+        plan("A4", category: "installation", title: "compiler identity", priority: "M"),
+        plan("B1", category: "projects", title: "project registry", priority: "C"),
+        plan("B2", category: "projects", title: "project identity changes", priority: "C"),
+        plan("B3", category: "projects", title: "configuration precedence", priority: "C"),
+        plan("B4", category: "projects", title: "language and project instructions", priority: "M"),
+        plan("C1", category: "discovery", title: "ready queue", priority: "C"),
+        plan("C2", category: "discovery", title: "issue quality and change", priority: "C"),
+        plan("C3", category: "discovery", title: "completeness of discovery", priority: "M"),
+        plan("C4", category: "discovery", title: "epic and milestone semantics", priority: "M"),
+        plan("C5", category: "discovery", title: "interactive ticket assistance", priority: "F"),
+        plan("D1", category: "dependencies", title: "open prerequisites", priority: "C"),
+        plan("D2", category: "dependencies", title: "evidence of implementation", priority: "C"),
+        plan("D3", category: "dependencies", title: "cross-project scope", priority: "C"),
+        plan("E1", category: "scheduling", title: "priority and resume order", priority: "M"),
+        plan("E2", category: "scheduling", title: "fairness and pressure", priority: "C"),
+        plan("E3", category: "scheduling", title: "reservation and lease", priority: "C"),
+        plan("E4", category: "scheduling", title: "organization-wide balancing", priority: "F"),
+        plan("F1", category: "workspaces", title: "worktree and branch allocation", priority: "C"),
+        plan("F2", category: "workspaces", title: "base advance and diff", priority: "C"),
+        plan("F3", category: "workspaces", title: "retained work and cleanup", priority: "C"),
+        plan("G1", category: "agents", title: "engine launch", priority: "C"),
+        plan("G2", category: "agents", title: "engine stream", priority: "C"),
+        plan("G3", category: "agents", title: "session lifetime", priority: "C"),
+        plan("G4", category: "agents", title: "models, tools and context", priority: "C"),
+        plan("G5", category: "agents", title: "metering", priority: "C"),
+        plan("G6", category: "agents", title: "direct Pi runtime: #57 independence; reject mandatory or hidden Pi including fallback (#405); segregated reference/trial only", priority: "C"),
+        plan("H1", category: "implementation", title: "implementation evidence", priority: "C"),
+        plan("H2", category: "implementation", title: "verification independence", priority: "C"),
+        plan("H3", category: "implementation", title: "weakened tests", priority: "C"),
+        plan("H4", category: "implementation", title: "ticket-only outcomes", priority: "C"),
+        plan("I1", category: "review", title: "review verdict", priority: "C"),
+        plan("I2", category: "review", title: "review isolation", priority: "C"),
+        plan("I3", category: "review", title: "bounded repair", priority: "M"),
+        plan("I4", category: "review", title: "human decisions", priority: "C"),
+        plan("J1", category: "GitHub", title: "api accounting", priority: "C"),
+        plan("J2", category: "GitHub", title: "external effect reconciliation", priority: "C"),
+        plan("J3", category: "GitHub", title: "ci and head-bound merge", priority: "C"),
+        plan("J4", category: "GitHub", title: "issue completion", priority: "C"),
+        plan("J5", category: "GitHub", title: "release and external contributions", priority: "F"),
+        plan("K1", category: "storage", title: "transactional state", priority: "C"),
+        plan("K2", category: "storage", title: "contention and integrity", priority: "C"),
+        plan("K3", category: "storage", title: "backup and restore", priority: "C"),
+        plan("L1", category: "reliability", title: "durable delivery phases", priority: "C"),
+        plan("L2", category: "reliability", title: "recovery reconciliation", priority: "C"),
+        plan("L3", category: "reliability", title: "retry and failure policy", priority: "C"),
+        plan("L4", category: "reliability", title: "fleet pressure and isolation of failure", priority: "C"),
+        plan("L5", category: "reliability", title: "operator visibility", priority: "M"),
+        plan("L6", category: "reliability", title: "optional service and notification deployment", priority: "F"),
+        plan("M1", category: "security", title: "authority and approvals", priority: "C"),
+        plan("M2", category: "security", title: "sandbox and credentials", priority: "C"),
+        plan("M3", category: "security", title: "sensitive evidence", priority: "C"),
+        plan("M4", category: "security", title: "independent resource stop", priority: "C"),
+        plan("N1", category: "desktops", title: "desktop capability discovery", priority: "C"),
+        plan("N2", category: "desktops", title: "desktop ownership and lifecycle", priority: "C"),
+        plan("N3", category: "desktops", title: "graphical interactions", priority: "C"),
+        plan("N4", category: "desktops", title: "independent visual evidence", priority: "C"),
+        plan("N5", category: "desktops", title: "additional desktop backends", priority: "F"),
+        plan("O1", category: "insights", title: "completeness before judgment", priority: "C"),
+        plan("O2", category: "insights", title: "judgment cache identity", priority: "C"),
+        plan("O3", category: "insights", title: "analytical classifications", priority: "F"),
+        plan("O4", category: "insights", title: "longitudinal research", priority: "M"),
+        plan("P1", category: "succession", title: "construction provenance", priority: "C"),
+        plan("P2", category: "succession", title: "frozen conformance and promotion", priority: "C"),
+        plan("P3", category: "succession", title: "sole authority and handover", priority: "C"),
+        plan("P4", category: "succession", title: "rollback and standby", priority: "C"),
+        plan("P5", category: "succession", title: "self-development continuity", priority: "F")
+    ]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Snapshot {
+    schema: str, generation: u64, prior: str, members: Vec<Member>,
+    retired: Vec<str>, traces: Vec<Trace>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Member { name: str, generation: u64, bytes: u64, sha256: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Trace { case_id: str, trace: str }
+
+priv fn problem(field: str) -> Invalid { Invalid { id: "unknown", field: field.clone() } }
+
+priv fn pinned(path: str, sha: str, bound: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Invalid } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { fail problem("missing") }
+    if st.nlink != 1 { fail problem("links") }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, bound) else { fail problem("file") }
+    if std.enc.hex_str(std.crypto.sha256(raw)) != sha { fail problem("digest") }
+    raw
+}
+
+// Authenticate and budget the declarations before reading any v1 payloads.
+priv fn declarations(generation: u64, pin: str) -> Vec<Snapshot> needs { std.sys.Fs } fails { Invalid } {
+    if generation == 0 || generation > 16 { fail problem("generation") }
+    let chain = Vec.new<Snapshot>()
+    let sha = pin.clone()
+    for i in 0..generation {
+        let n = generation - i
+        let raw = pinned("inventory-$n.json", sha, LIMIT)?
+        let .Ok(s) = try std.json.decode_bytes<Snapshot>(raw) else { fail problem("inventory") }
+        if s.schema != "inventory-v1" || !std.bytes.eq(raw, std.json.encode(s)) { fail problem("inventory") }
+        if s.generation != n || (n == 1 && !s.prior.is_empty()) { fail problem("generation") }
+        if s.members.len() > 16 { fail problem("members") }
+        let names = Set.new<str>()
+        let total: u64 = 0
+        for m in s.members {
+            if !token(m.name) || !names.insert(m.name.clone()) { fail problem("name") }
+            if m.generation != n { fail problem("generation") }
+            if m.bytes == 0 || m.bytes > LIMIT { fail problem("bytes") }
+            total += m.bytes
+            if total > 65536 { fail problem("aggregate") }
+        }
+        sha = s.prior.clone()
+        chain.push(s)
+    }
+    chain.reverse()
+    chain
+}
+
+priv struct Located { member: str, spec: Scenario }
+
+priv fn read_members(s: Snapshot) -> Vec<Located> needs { std.sys.Fs } fails { Invalid } {
+    let dir = "packs-${s.generation}"
+    let .Ok(st) = try std.sys.Fs.lstat(dir) else { fail problem("directory") }
+    if st.kind != .Dir { fail problem("directory") }
+    // Ordinary list skips non-UTF-8 leaves. Require the exact declared names,
+    // not just matching counts and successful path lookups.
+    let .Ok(listing) = try std.sys.Fs.list_lossless(dir) else { fail problem("directory") }
+    if !listing.invalid.is_empty() { fail problem("unexpected") }
+    let expected = Set.new<str>()
+    for m in s.members { let _ = expected.insert("${m.name}.json") }
+    for entry in listing.entries {
+        if !expected.remove(entry.name) { fail problem("unexpected") }
+    }
+    if !expected.is_empty() { fail problem("missing") }
+    let cases = Vec.new<Located>()
+    for m in s.members {
+        let raw = pinned("$dir/${m.name}.json", m.sha256, m.bytes)?
+        if raw.len() != m.bytes { fail problem("bytes") }
+        let spec = read_spec(raw)?
+        for c in move spec.cases { cases.push(Located { member: m.name.clone(), spec: c }) }
+    }
+    cases.sort_by { a, b => std.text.cmp(a.spec.id, b.spec.id) }
+    cases
+}
+
+// G6 is about the independent product path, not a Pi trial or a reference arm.
+priv fn independence(c: Scenario) -> bool {
+    if c.profile != "product-independent" || c.classification != "INTENTIONALLY INCOMPATIBLE" ||
+        c.severity != "critical" || !c.escape_velocity { return false }
+    for mode in c.modes {
+        let forbidden = Set.new<str>()
+        for a in mode.assertions {
+            if a.predicate == "never" { let _ = forbidden.insert(a.effect.clone()) }
+        }
+        if !forbidden.contains("pi_runtime") || !forbidden.contains("orbi_runtime") { return false }
+    }
+    true
+}
+
+priv fn inventory(generation: u64, pin: str) -> Vec<Row> needs { std.sys.Fs } fails { Invalid } {
+    let rows = catalog()
+    let prior = Map.new<str, Scenario>()
+    let retired = Set.new<str>()
+    let studies = Map.new<str, str>()
+    for s in declarations(generation, pin)? {
+        for id in s.retired {
+            if !prior.contains(id) || !retired.insert(id.clone()) { fail problem("retired") }
+        }
+        for row in mut rows {
+            for link in mut row.current {
+                link.retired = retired.contains(link.case_id)
+                row.historical.push(link.clone())
+            }
+            row.current.clear()
+            row.gap = true
+        }
+        let current = Map.new<str, Scenario>()
+        for item in read_members(s)? {
+            let c = item.spec
+            if current.contains(c.id) { fail problem("duplicate") }
+            if retired.contains(c.id) { fail Invalid { id: c.id.clone(), field: "retired" } }
+            if prior.lookup(c.id) is .Some(old) { compare_case(old, c)? }
+            if studies.lookup(c.study_id) is .Some(id) && id != c.id { fail problem("study_id") }
+            studies.insert(c.study_id.clone(), c.id.clone())
+            if c.capability == "G6" && !independence(c) { fail Invalid { id: c.id.clone(), field: "independence" } }
+            let traces = Vec.new<str>()
+            for t in s.traces {
+                if t.case_id == c.id && !traces.contains(t.trace) { traces.push(t.trace.clone()) }
+            }
+            traces.sort()
+            for row in mut rows {
+                if row.id != c.capability { continue }
+                row.gap = false
+                row.current.push(Link { generation: s.generation, member: item.member.clone(), case_id: c.id.clone(),
+                    revision: c.revision.clone(), study_id: c.study_id.clone(), traces, retired: false })
+                current.insert(c.id.clone(), c.clone())
+                break
+            }
+            if !current.contains(c.id) { fail Invalid { id: c.id.clone(), field: "orphan" } }
+        }
+        for t in s.traces {
+            if !token(t.trace) || !current.contains(t.case_id) { fail problem("trace") }
+        }
+        for id in prior.keys_view() {
+            if !current.contains(id) && !retired.contains(id) { fail Invalid { id: id.clone(), field: "omitted" } }
+        }
+        prior = current
+    }
+    rows
+}
+
+@derive(std.Json)
+priv struct Report { schema: str, generation: u64, view: str, rows: Vec<Row> }
+
+priv fn describe(link: Link) -> str {
+    let result = "${link.case_id}@${link.revision} study=${link.study_id} generation=${link.generation} member=${link.member}"
+    if link.retired { result.push(" retired") }
+    for t in link.traces { result.push(" trace=$t") }
+    result
+}
+
+priv fn report(rows: Vec<Row>, generation: u64, command: str, json: bool) -> str {
+    let selected = Vec.new<Row>()
+    let output = "inventory-v1 generation=$generation $command (registration only)\n"
+    for row in rows {
+        if command == "gaps" && !row.gap { continue }
+        if json {
+            selected.push(row.clone())
+            continue
+        }
+        let state = if row.gap { "gap" } else { "indexed" }
+        output.push("$state ${row.id} [${row.priority}] ${row.category}: ${row.title} owner=${row.owner} intent=${row.intent} EV=${row.escape_velocity}\n")
+        for link in row.current { output.push("  current ${describe(link)}\n") }
+        for link in row.historical { output.push("  historical ${describe(link)}\n") }
+    }
+    if json {
+        return std.json.encode(Report { schema: "coverage-v1", generation, view: command.clone(), rows: selected })
+    }
+    output
+}
+
+priv fn list_inventory(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if (args.len() != 3 && args.len() != 4) || (args.len() == 4 && args[3] != "--json") {
+        std.sys.Stdio.eprintln("Usage: obcs list|gaps GENERATION SHA256 [--json]")
+        return 2
+    }
+    if !unsigned(args[1]) { return reject("inventory", problem("generation")) }
+    let n = std.num.parse_u64(args[1]) ?? 0
+    let rows = inventory(n, args[2]) catch { e => return reject("inventory", e) }
+    std.sys.Stdio.write_out(report(rows, n, args[0], args.len() == 4))?
+    0
+}
