@@ -1,0 +1,208 @@
+namespace bloodorbi.obcs
+
+priv const LIMIT: u64 = 16384
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Manifest { schema: str, cases: Vec<Scenario> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Scenario {
+    id: str, capability: str, revision: str, title: str, requirement: str, source: str,
+    environment: str, capabilities: str, initial: str, fixture: str, study_id: str,
+    actions: Vec<str>, timeout_ns: str, evidence: str, cleanup: str,
+    classification: str, severity: str, escape_velocity: bool, reference: Reference,
+    profile: str, exclusions: Vec<Exclusion>, modes: Vec<Mode>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Reference { outcome: str, evidence: str, wall_ns: str, reason: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Exclusion { mode: str, decision: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Mode { id: str, allowed: Vec<str>, assertions: Vec<Assertion> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Assertion { id: str, after: str, effect: str, predicate: str }
+
+priv struct Invalid { id: str, field: str }
+
+priv fn unknown() -> Invalid { Invalid { id: "unknown", field: "unknown" } }
+
+priv fn token(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn text(s: str) -> bool { s.len() <= 512 && !s.trim().is_empty() }
+
+priv fn unsigned(s: str) -> bool {
+    if s.len() > 20 { return false }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n is .Some(value) && s == "$value"
+}
+
+priv fn wall(s: str) -> bool {
+    if s.len() > 20 { return false }
+    let n: Option<i64> = try std.num.parse_i64(s)
+    n is .Some(value) && s == "$value"
+}
+
+// The predicate vocabulary is closed. Effects are literal external trace keys,
+// never expressions, calls, or values supplied by a running adapter.
+priv fn mode_field(mode: Mode, actions: Vec<str>) -> str {
+    let effects = Set.new<str>()
+    for effect in mode.allowed {
+        if !token(effect) || !effects.insert(effect.clone()) { return "allowed" }
+    }
+    let ids = Set.new<str>()
+    let required = false
+    let forbidden = false
+    for a in mode.assertions {
+        if !token(a.id) || !ids.insert(a.id.clone()) { return "assertions.id" }
+        if !actions.contains(a.after) { return "after" }
+        if !token(a.effect) || !effects.insert(a.effect.clone()) { return "effect" }
+        match a.predicate {
+            "once" => required = true,
+            "never" => forbidden = true,
+            _ => return "predicate"
+        }
+    }
+    if !required || !forbidden { return "assertions" }
+    ""
+}
+
+priv fn case_field(c: Scenario) -> str {
+    if !token(c.capability) { return "capability" }
+    if !unsigned(c.revision) || c.revision == "0" { return "revision" }
+    if !text(c.title) { return "title" }
+    if !text(c.requirement) { return "requirement" }
+    if !text(c.source) { return "source" }
+    if !text(c.environment) { return "environment" }
+    if !text(c.capabilities) { return "capabilities" }
+    if !text(c.initial) { return "initial" }
+    if !token(c.fixture) { return "fixture" }
+    if !unsigned(c.study_id) { return "study_id" }
+    if c.actions.is_empty() { return "actions" }
+    let actions = Set.new<str>()
+    for action in c.actions {
+        if !token(action) || !actions.insert(action.clone()) { return "actions" }
+    }
+    if !unsigned(c.timeout_ns) || c.timeout_ns == "0" { return "timeout_ns" }
+    if !text(c.evidence) { return "evidence" }
+    if !text(c.cleanup) { return "cleanup" }
+    match c.classification {
+        "PRESERVED" | "CORRECTED" | "EXTENDED" | "INTENTIONALLY INCOMPATIBLE" |
+        "DEFERRED" | "UNSUPPORTED" | "UNRESOLVED" => {},
+        _ => return "classification"
+    }
+    if c.severity != "critical" && c.severity != "major" && c.severity != "minor" { return "severity" }
+    if !text(c.reference.outcome) { return "reference.outcome" }
+    if !text(c.reference.evidence) { return "reference.evidence" }
+    if !wall(c.reference.wall_ns) { return "reference.wall_ns" }
+    if !text(c.reference.reason) { return "reference.reason" }
+    if !token(c.profile) { return "profile" }
+    let modes = Set.new<str>()
+    for x in c.exclusions {
+        if !token(x.mode) || !modes.insert(x.mode.clone()) { return "exclusions.mode" }
+        if !token(x.decision) { return "exclusions.decision" }
+    }
+    if c.modes.is_empty() { return "modes" }
+    for mode in c.modes {
+        if !token(mode.id) || !modes.insert(mode.id.clone()) { return "modes.id" }
+        let field = mode_field(mode, c.actions)
+        if !field.is_empty() { return field }
+    }
+    ""
+}
+
+priv fn read_spec(raw: [u8]) -> Manifest fails { Invalid } {
+    if raw.len > LIMIT { fail unknown() }
+    let .Ok(spec) = try std.json.decode_bytes<Manifest>(raw) else { fail unknown() }
+    if spec.schema != "obcs-v1" { fail Invalid { id: "unknown", field: "schema" } }
+    if spec.cases.is_empty() { fail Invalid { id: "unknown", field: "cases" } }
+    let ids = Set.new<str>()
+    let studies = Set.new<str>()
+    for c in spec.cases {
+        if !token(c.id) || !ids.insert(c.id.clone()) { fail Invalid { id: "unknown", field: "id" } }
+        let field = case_field(c)
+        if !field.is_empty() { fail Invalid { id: c.id.clone(), field } }
+        if !studies.insert(c.study_id.clone()) { fail Invalid { id: c.id.clone(), field: "study_id" } }
+    }
+    // Reject alternate escapes, duplicate keys, Unicode repair and trailing bytes.
+    let encoded = std.json.encode(spec)
+    if encoded.len() > LIMIT || !std.bytes.eq(raw, encoded) { fail unknown() }
+    spec
+}
+
+priv fn compare(prior: Manifest, next: Manifest) fails { Invalid } {
+    for old in prior.cases {
+        let found = false
+        for c in next.cases {
+            if c.id != old.id { continue }
+            found = true
+            if c.capability != old.capability { fail Invalid { id: c.id.clone(), field: "capability" } }
+            if c.study_id != old.study_id { fail Invalid { id: c.id.clone(), field: "study_id" } }
+            // Canonical unsigned decimal sorts by length, then lexicographically.
+            if c.revision.len() < old.revision.len() ||
+                (c.revision.len() == old.revision.len() && c.revision < old.revision) ||
+                (c.revision == old.revision && std.json.encode(c) != std.json.encode(old)) {
+                fail Invalid { id: c.id.clone(), field: "revision" }
+            }
+            let profile = Set.new<str>()
+            for mode in c.modes { let _ = profile.insert(mode.id.clone()) }
+            for x in c.exclusions { let _ = profile.insert(x.mode.clone()) }
+            for mode in old.modes {
+                if !profile.contains(mode.id) { fail Invalid { id: c.id.clone(), field: "exclusions" } }
+            }
+            for x in old.exclusions {
+                if !profile.contains(x.mode) { fail Invalid { id: c.id.clone(), field: "exclusions" } }
+            }
+            break
+        }
+        if !found { fail Invalid { id: old.id.clone(), field: "id" } }
+    }
+}
+
+priv fn load(path: str) -> Manifest needs { std.sys.Fs } fails { Invalid } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, LIMIT) else { fail unknown() }
+    read_spec(raw)?
+}
+
+priv fn reject(source: str, e: Invalid) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Rejected $source case=${e.id} field=${e.field}")
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 || (args[0] != "register" && args[0] != "compare") {
+        std.sys.Stdio.eprintln("Usage: obcs register | compare")
+        return 2
+    }
+    let authored = "authored-v1.json"
+    let prior = "prior-v1.json"
+    let spec = load(authored) catch { e => return reject(authored, e) }
+    if args[0] == "compare" {
+        let old = load(prior) catch { e => return reject(prior, e) }
+        if (try compare(old, spec)) is .Err(e) { return reject(authored, e) }
+        std.sys.Stdio.eprintln("Revision check complete; reference only")
+    } else {
+        std.sys.Stdio.eprintln("First registration; no historical comparison; reference only")
+    }
+    std.sys.Stdio.write_out(std.json.encode(spec))?
+    0
+}

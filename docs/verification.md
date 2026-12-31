@@ -20,12 +20,14 @@ git status --porcelain
 sh -n scripts/bootstrap
 sh -n scripts/blood
 sh -n scripts/verify
+sh -n scripts/verify-obcs
 timeout 240 scripts/bootstrap
 timeout 15 scripts/blood --version
 timeout 15 scripts/blood --help
 timeout 15 scripts/blood --help-all
 timeout 180 scripts/smoke
 timeout 300 scripts/verify
+timeout 300 sh scripts/verify-obcs
 git diff --check
 git status --porcelain
 ```
@@ -36,6 +38,17 @@ three native tests executed and passed (none skipped or refused), an ELF
 with Blood's test argument and capture layers. The shell only drives tools and
 checks the real process boundary; YAML provisions the Ubuntu job. Test verdict
 reuse is disabled. A cached verdict or a build alone is not a test run.
+
+The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
+an isolated package copy with no sibling application. Expect zero lint
+findings, eight native tests passed, deliberate refusals for a missing prior
+and a changed requirement at the same revision, then `OBCS reader smoke passed`.
+See the [v1 authoring guide](obcs/scenarios.md) for recovery. To run only the
+schema vectors after bootstrap:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native)
+```
 
 ## What `scripts/verify` runs
 

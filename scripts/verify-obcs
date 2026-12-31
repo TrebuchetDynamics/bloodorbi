@@ -1,0 +1,40 @@
+#!/bin/sh
+# Drive the pinned tools and check the real process boundary, not the schema.
+set -eu
+umask 077
+CDPATH='' cd -P "$(dirname "$0")/.."
+root=$PWD
+mkdir -p build .orbi
+trial=$(mktemp -d "$root/.orbi/obcs.XXXXXX")
+trap 'rm -rf "$trial"' EXIT
+cp -R obcs "$trial/"
+export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
+cd "$trial/obcs"
+test ! -e ../bloodorbi
+blood=$root/scripts/blood
+timeout 30 "$blood" --frozen pkg fetch --offline
+timeout 60 "$blood" --frozen check --offline
+timeout 60 "$blood" --frozen lint
+timeout 120 "$blood" --frozen test --offline --engine native
+timeout 180 "$blood" --frozen build --offline --release -o "$root/build/obcs"
+
+cd "$trial"
+reader=$root/build/obcs
+example=$(sed -n '/^{"schema":"obcs-v1"/p' "$root/docs/obcs/scenarios.md")
+printf '%s' "$example" >authored-v1.json
+timeout 5 "$reader" register >manifest
+cmp authored-v1.json manifest
+refused() {
+    status=0
+    timeout 5 "$reader" compare >out 2>err || status=$?
+    cat err >&2
+    test "$status" = 2 && test ! -s out || exit 1
+    grep -Fxq "Rejected $1" err
+}
+refused 'prior-v1.json case=unknown field=unknown'
+mv manifest prior-v1.json
+timeout 5 "$reader" compare >out
+cmp prior-v1.json out
+sed 's/verification/approval/' prior-v1.json >authored-v1.json
+refused 'authored-v1.json case=007 field=revision'
+echo 'OBCS reader smoke passed'
