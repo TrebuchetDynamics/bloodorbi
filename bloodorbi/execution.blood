@@ -70,7 +70,11 @@ priv struct Observation {
 }
 
 @derive(Eq)
-priv struct Recording { priv current: EngineKey, priv events: Vec<Observation> = [] }
+priv struct Recording {
+    priv current: EngineKey, priv events: Vec<Observation> = [],
+    // Journal positions valid for capture ordering only, never settlement.
+    priv unattributed_terminals: Set<u64> = Set.new<u64>()
+}
 
 
 // Synthetic projections only. No vendor protocol or free-text interpretation.
@@ -229,12 +233,13 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
     for prior in r.events {
         if prior.delivery == .Stale { continue }
         let p = prior.capture
-        if prior.delivery == .Normalized {
+        let ordered = prior.delivery == .Normalized || r.unattributed_terminals.contains(prior.sequence)
+        if ordered {
             elapsed = p.monotonic_ns
             if prior.fact is .Exit(_) | .Signal(_) { exited = true }
         }
         if p.source != c.source || p.channel != c.channel { continue }
-        if prior.delivery == .Normalized && p.native_sequence is .Some(n) { last = .Some(n) }
+        if ordered && p.native_sequence is .Some(n) { last = .Some(n) }
         if same_record(c, p) {
             // A matching bounded prefix is not proof of identical full records.
             if !dropped && c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
@@ -476,6 +481,7 @@ priv fn observe(mut r: Recording, c: Capture, chunks: [Vec<u8>]) {
     // prevents settlement, but cannot erase a pending effect at that boundary.
     let boundary = e.delivery == .Normalized && fact is .Terminal(_)
     if boundary && ambiguous_turn(r, c, true) {
+        r.unattributed_terminals.insert(e.sequence)
         e.delivery = if engine_turn(r, c.operation) { .Conflict } else { .Gap }
     }
     e.failure = if boundary && terminal_outstanding(r, c) { .Some(.UnknownOutcome) } else { failure_at(r, e) }
