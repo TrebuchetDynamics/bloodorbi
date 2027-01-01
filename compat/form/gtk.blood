@@ -1,0 +1,61 @@
+namespace bloodorbi.form
+
+// GTK 3, Linux x86-64. One dialog owns all the children. No callbacks,
+// retained Blood pointers or direct access to native widget memory.
+@repr(transparent) @derive(Copy) struct Widget { priv raw: u64 }
+extern service Gtk {
+    fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
+    fn dialog() -> Widget = "gtk_dialog_new"
+    fn content(dialog: Widget) -> Widget = "gtk_dialog_get_content_area"
+    fn button(dialog: Widget, text: std.ffi.CStr, response: i32) -> Widget = "gtk_dialog_add_button"
+    fn response(dialog: Widget) -> i32 = "gtk_dialog_run"
+    fn size(window: Widget, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn minimum(widget: Widget, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn show(widget: Widget) = "gtk_widget_show_all"
+    fn destroy(widget: Widget) = "gtk_widget_destroy"
+    fn focus(widget: Widget) = "gtk_widget_grab_focus"
+    fn column(orientation: i32, spacing: i32) -> Widget = "gtk_box_new"
+    fn pack(box: Widget, child: Widget, expand: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
+    fn add(parent: Widget, child: Widget) = "gtk_container_add"
+    fn scroll(horizontal: u64, vertical: u64) -> Widget = "gtk_scrolled_window_new"
+    fn entry() -> Widget = "gtk_entry_new"
+    fn limit(entry: Widget, length: i32) = "gtk_entry_set_max_length"
+    fn text(entry: Widget) -> std.ffi.CStr = "gtk_entry_get_text"
+    fn label(text: std.ffi.CStr) -> Widget = "gtk_label_new"
+    fn set(label: Widget, text: std.ffi.CStr) = "gtk_label_set_text"
+}
+
+fn display(variant: Variant, marker: str) -> u8 needs { Gtk, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if Gtk.init(0, 0) == 0 { return 2 }
+    let window = Gtk.dialog()
+    defer Gtk.destroy(window)
+    Gtk.size(window, 1280, 720)
+    let viewport = Gtk.scroll(0, 0)
+    Gtk.pack(Gtk.content(window), viewport, 1, 1, 0)
+    let column = Gtk.column(1, 12) // GTK_ORIENTATION_VERTICAL
+    Gtk.minimum(column, 440, 260)
+    Gtk.add(viewport, column)
+    provide { std.mem.Arena } {
+        Gtk.pack(column, Gtk.label(std.ffi.CStr.from_str(marker)?), 0, 0, 12)
+    }
+    Gtk.pack(column, Gtk.label(c"Quantity"), 0, 0, 0)
+    let entry = Gtk.entry()
+    Gtk.limit(entry, 32)
+    Gtk.pack(column, entry, 0, 0, 0)
+    let error = Gtk.label(c"")
+    Gtk.pack(column, error, 0, 0, 0)
+    let _save = Gtk.button(window, c"Save", 1)
+    Gtk.show(window)
+    let form = Form.new(variant, binding(marker))
+    std.sys.Stdio.write_out(form.start())?
+    loop {
+        if Gtk.response(window) != 1 { return 0 }
+        if form.handlers >= 8 { return 2 }
+        form.save(Gtk.text(entry).to_str()?)
+        provide { std.mem.Arena } {
+            Gtk.set(error, std.ffi.CStr.from_str(form.error)?)
+        }
+        if !form.error.is_empty() { Gtk.focus(entry) }
+        std.sys.Stdio.write_out(form.snapshot())?
+    }
+}
