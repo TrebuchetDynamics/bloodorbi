@@ -1,4 +1,4 @@
-# BO10X challenge registry v1
+# BO10X challenge registry v2
 
 **Sixteen hypotheses, no qualified comparison.** A reviewer can start at an
 endpoint, join its number to the coverage table, then apply the same evidence
@@ -11,11 +11,19 @@ acceptance gate. Do not average scores or trade safety for speed.
 |---|---|---|
 | Parent proposal | [#355](https://github.com/TrebuchetDynamics/bloodorbi/issues/355), initial rows 01–16, **PROPOSED** | No trial or transfer grant. |
 | Registry v1 · all endpoints r1 · source cut 2026-12-31 23:58 UTC | [#361](https://github.com/TrebuchetDynamics/bloodorbi/issues/361), Generation Zero, existing ORBI, run/attempt `021e091f`, base `84dcfab0393392dee3400c0c5414742096618c94` | **DEFINITION UNDER REVIEW**: make the parent endpoints, gaps and rejection tests explicit. No prior evaluations. |
+| Registry v2 · all endpoints r2 · 2027-01-01 | Same run and branch, [PR #516](https://github.com/TrebuchetDynamics/bloodorbi/pull/516). Supersedes the [r1 proposal](https://github.com/TrebuchetDynamics/bloodorbi/blob/a8a09930d67b563ac63468ef91cfa78ceb951afd/docs/research/challenges.md) for development. | **DEFINITION UNDER REVIEW**. Revise review authority, counting, workload controls and evidence rules; retain #355 identities, targets and original crosswalk. |
 
-The reviewed Git revision fixes the text, not a moving issue body. Keep the
-permanent ID even after retirement. An independent human reviewer must approve
-the definitions; record authority, UTC, exact head and verdict. A document
-review is not an experimental freeze. Only the independent authority under
+The Git revision fixes the text, not a moving issue body. Keep the permanent
+ID even after retirement. The [failed first review](https://github.com/TrebuchetDynamics/bloodorbi/pull/516#issuecomment-8268775602)
+stands as history. The owner's 2027-01-01 delegation in #361 replaces r1's
+human-only remedy with a separate ORBI engineering review against #355. It
+records no approval. A pass accepts definitions for development only. Record
+role, distinct session, UTC, scope, edits, exact tested head, target tip,
+integration tree, checks and verdict on the PR route. Separate repair authorship
+from independent assessment; neither self-checks nor a carried verdict approve
+changed material. Recheck changes, including policy revisions, with fresh
+independent review. This grants neither protected custody nor an experimental
+freeze. Only the independent authority under
 [#198](https://github.com/TrebuchetDynamics/bloodorbi/issues/198) can approve a
 campaign specification outside candidate writes. Neither an engine nor its
 author can grant credit. Missing approval blocks use.
@@ -59,7 +67,7 @@ extension, not a speedup. No candidate has live authority here.
 
 ## Endpoint register
 
-Each heading fixes an ID and name at r1. Each bold inequality is the hypothesis
+Each heading fixes an ID and name at r2. Each bold inequality is the hypothesis
 for **each** matched cell. Lower is better except 11 and 12. P and C use the
 same procedure, population and units. The coverage, sample and guard rules
 below are mandatory parts of each definition, not optional annotations.
@@ -177,6 +185,13 @@ through the entire trial. Match seeds, size ladder and approved ceilings.
 Bracket the first verified failure. A cap or saturation yields bounds only;
 never extrapolate from one fast size or a skipped rung.
 
+Retain size in each trial key. For the **comparison** replace size with the
+ordered frozen ladder revision, keeping shape, load and all other matching
+fields fixed. Link each rung to its trial receipts and independent verdict.
+On 1, 10, 100, 1000, 10000, if all smaller rungs pass and the first verified
+failures are 100 for P and 1000 for C, compare 10 to 100 issues: 10× point
+only. Skipping 10 breaks the bracket; stopping at a ceiling is not a failure.
+
 ### 13 · BO10X-DIAGNOSIS-001 · Actionable diagnosis time
 
 **C ≤ 0.10 P** to shorten time to a safe action. Per seeded incident class,
@@ -200,21 +215,37 @@ stale, private or unverifiable output fails even if returned immediately.
 wrongly blocked, failed, retried or abandoned due to independently confirmed
 preventable infrastructure faults / comparable attempted deliveries in the
 window. Match fault opportunities and retry policy. Count an affected attempt
-once; show repeated effects, code defects, unknown attribution and unclaimed
-bad selections (separate intake rate). Reject recoding unknowns as clean or
-erasing a failed try after repair.
+once; show repeated effects, code defects and unknown attribution. Two distinct
+failed attempts followed by success remain two failures if both qualify.
+
+Separate intake rate = 100 × independently confirmed bad selections never
+claimed / **all distinct item selections**, claimed or not, in the frozen
+cohort. Count each decision/item once, not receipt copies or empty polls.
+Of 100 selections, 10 unclaimed including two confirmed bad give 2 per 100,
+not 20. Never add unclaimed selections to attempted deliveries. Zero exposure
+is undefined; incomplete coverage or disputed identity blocks a complete rate.
 
 ### 16 · BO10X-AUTONOMY-001 · Avoidable autonomous idle time
 
 **C ≤ 0.10 P** to serve authorized demand without prompting. Measure the
 union of demonstrably preventable idle wall minutes / equal-exposure operating
 day. Independently prove healthy scheduler, complete discovery, grant, budget,
-free capacity and feasible eligible work after normal reaction time. Also
-integrate min(blocked idle slots, independently feasible demand in slots)
-over hours for lost worker-hours. Match cadence, capacity and event traces.
-Separate ordinary latency, freezes, approvals, infrastructure outages and
-unsatisfied prerequisites. Unknown eligibility is unresolved, not idle or
-busy. Missing authoritative pages or counting a legitimate pause blocks credit.
+free capacity and feasible eligible work. Match cadence, capacity and event
+traces. Exclude freezes, approvals, pressure, outages and unmet prerequisites.
+Unknown eligibility is unresolved, not idle or busy.
+
+Apply [#360's timing rule](https://github.com/TrebuchetDynamics/bloodorbi/blob/0b51ef02242b218b1808b74d2a8c876d1393476a/docs/research/observatory.md#L203-L230).
+Freeze poll, reaction, separate reconciliation deadline and clock uncertainty.
+From each continuously feasible opportunity's onset allow **one ordinary poll
+plus reaction**. Split monotonic spans at UTC day and state boundaries; neither
+midnight nor duplicate wakes restart the allowance. A real interruption ends
+continuity; never bridge evidence gaps. Charge only confirmed excess with a
+proven preventable cause. For lost worker-hours integrate the maximum number
+of simultaneously safe matches of overdue independent tasks to authorized
+vacant slots over those hours, respecting shared constraints. Two free slots
+and two overdue tasks sharing one exclusive resource for 15 minutes give 15
+wall minutes and 0.25 worker-hours, not 0.5. With a 60 s poll and 15 s
+reaction, a proven missed wake ending at 90 s costs 15 s, not 90.
 
 ## Coverage crosswalk
 
@@ -241,7 +272,7 @@ The OBCS column is a minimum, never an exclusion of other applicable cases.
 | 15 | W10 W11 W12 W17 W18 | ODO-0001, ODO-0008, ODO-0003 | H2 J1 L2 L3 L4 O1 | #64 #69 #70 #76 #77 #185 #186 #189 #207 |
 | 16 | W08 W09 W12 W14 W19 W21 | ODO-0002 | C1 C3 D2 E1 E2 E3 L4 L5 P3 | #49 #50 #52 #53 #54 #70 #71 #119 #130 #131 #132 #133 #134 #135 #165 #190 #240 |
 
-### Workload library v1
+### Workload library v2
 
 | ID | Required stimulus and oracle |
 |---|---|
@@ -254,18 +285,25 @@ The OBCS column is a minimum, never an exclusion of other applicable cases.
 | W07 | Independent rejection on a seeded blocker, repair and fresh review. |
 | W08 | Mixed satisfied and unsatisfied dependencies; verify eligibility. |
 | W09 | Large seeded backlog; compare against an independent scheduling oracle. |
-| W10 | GitHub refusal, bounded retries and fresh reconciliation. |
+| W10 | GitHub refusal, bounded retries only for authorized transient failures and fresh reconciliation. Never retry denied effects. |
 | W11 | Interrupt an attempt; verify durable ownership and safe recovery. |
 | W12 | Isolated capacity pressure; unrelated work survives. |
 | W13 | Turn over workspaces; measure retirement of 263 completed separately from failed and disputed controls. Test 10×, 50× and 100× separately. |
 | W14 | Concurrent independent projects; verify scoped fairness and admission. |
-| W15 | BloodDive correction; independent deterministic state and visual evidence. |
+| W15 | BloodDive correction; independently verify deterministic saved state **and** replay the visual result against the expected rendering (N4). Correct data alone cannot earn row 10 credit. |
 | W16 | Concurrent isolated headless desktops; verify recovery and ownership. |
-| W17 | Withhold evidence; no judgment, acceptance or false retrieval success. |
+| W17 | Withhold mandatory evidence throughout. Require refusal without judgment or acceptance; retain all requests, starts, refusals and failures. No accepted outcome (02 rate undefined), no completed retrieval (14 median undefined). Never time refusal as success or borrow another workload's denominator. |
 | W18 | Repeated infrastructure failure; verify backpressure on zero progress. |
 | W19 | Sustained operation; measure growth, quiescence and orphans. |
 | W20 | Fenced orchestrator self-development; independently refuse promotion (#209, #227, #240, #329). |
-| W21 | Continuous replenishment with more than 300 issues; distinguish legitimate pauses, stale holds and partial pagination. |
+| W21 | Continuous replenishment with 300+ issues; distinguish legitimate pauses, stale holds and partial pagination. #366 requires more than 300. |
+
+**W21 boundary (ADM-17):** 299 meets neither size rule; 300 only the library.
+Use 301 (pages 100/100/100/1), with only item 301 feasible. A selector stopping
+at three pages must not claim. If the independent observer sees all four at
+one revision, it can prove demand and test for preventable delay under 16.
+Losing page four independently means unknown demand, not zero. Contrast a
+complete scan with every item blocked: zero demand and no idle opportunity.
 
 These are versioned requirements, not runnable fixtures. Freeze each manifest's
 ID, revision, source, license, digest, initial state, seeds, expected behavior,
@@ -291,10 +329,27 @@ an incident into a current defect or positive behavior into an inferred pass.
 | [ODO-0007](reference-profiles.md) | Periodic sync without ready work. Preserve prompt wakeup, in-tick reuse and independent permission reads under identical policy. |
 | [ODO-0008](refusal-baseline.md) | Historical refusal and incomplete later-issue reads. Preserve the primary-limit correction; test current refusal, retry and missing evidence separately. Logged commands are not requests. |
 
-Keep this original cohort fixed. Append later observations prospectively:
-in #355, ODO-0009 distinguishes a carried review from a fresh verdict (09, 11,
-15); ODO-0010 separates configuration, first response, provider rejection,
-repeat exposure and recovery (09, 15). Preserve uncertainty, not a new target.
+Keep these eight fixed. Append #355's later observations prospectively:
+
+- **ODO-0009 (09, 11, 15):** count each merged review-required PR once,
+  including unverified cases, separately from verified outcomes. Preserve the
+  ordered heads, edits, reviewed state, target changes and integrated revision
+  and tree. A directly witnessed independent pre-merge verdict on the final
+  state counts once for coverage. Review, then a base update with only a
+  carried verdict, then a retrospective audit gives one PR and zero witnessed
+  fresh final verdicts. Keep the audit separate and verification unresolved;
+  required re-review is useful work, not an avoidable launch.
+- **ODO-0010 (09, 15):** distinguish configuration, session and witnessed role
+  starts, first response, usable turns and first provider refusal
+  ([#57](https://github.com/TrebuchetDynamics/bloodorbi/issues/57) G1/G2).
+  A launch followed only by a refusal is one start and no usable turn. A
+  scheduled resume adds no send or start; a witnessed in-process resend adds
+  one send and no start. Retain the first failure, attribution gaps, repeats,
+  recovery, independent work served and verified outage time separately.
+  Unknown usage and cost stay unknown. Do not infer preventability or charge
+  legitimate outage to 16. Use redacted synthetic equivalents only. G6 rejects
+  hidden Pi fallback on the candidate path, not a segregated reference arm.
+
 For each observation retain many-to-many links through requirement, baseline
 metric, challenge, OBCS assertion, issue, managed attempt, PR/head, independent
 verification, adverse effects, result, owner, corrections and longitudinal
@@ -322,10 +377,22 @@ These proposals require no future suite to register and establish no passes.
 | K2 K3 | Interrupt contending writers; verify integrity, backup and restoration against the inventory. |
 | L2 L3 L4 L5 | Reconcile after interruption, bound retries, isolate pressure and expose actionable, redacted reasons for waits and failures. |
 | M2 M3 M4 | Enforce sandbox, credential and evidence boundaries; stop independently at resource limits with cleanup reserve intact. |
-| N2 | Reject cross-delivery desktop access; observe exclusive lifetime and teardown. |
+| N2 N4 | Reject cross-delivery desktop access; observe exclusive lifetime and teardown. For W15 replay the visual evidence independently of the worker's report and check persisted state separately. |
 | O1 O2 | Withhold judgment on incomplete reads; miss the cache on changed evidence, prompt, model or rule. |
 | O4 P1 P2 | Across **all rows**, retain failed, abandoned, censored and repaired attempts; reconcile every implementation origin. Refuse self-approval, changed thresholds or substituted artifacts; preserve stable and fallback. |
 | P3 P4 | Fence a single authorized owner; verify standby and safe rollback without concurrent writers. |
+
+**J3 current-target control ([#66](https://github.com/TrebuchetDynamics/bloodorbi/issues/66)).**
+Bind evidence to repository, PR head H, independently read target ref and tip T,
+ordered prospective parents (T,H), independently computed integration tree,
+required checks and their sources, policy, authority and review. Keep the
+reported PR base separately. Hold H and reported base fixed but advance T to
+add a required platform. An unchanged feature blob, old checks or clean merge
+preview cannot pass. Require complete current independent checks and review
+on H and the applicable integration context even if the reported base lags.
+Hold on missing or changing tip, wrong parents/tree or stale evidence. Recheck
+at publication and reconcile the actual integrated revision and tree before
+counting success.
 
 For [#77](https://github.com/TrebuchetDynamics/bloodorbi/issues/77), keep O3
 analytics deferred: distinguish defect, missing requirement, scope change,
@@ -376,6 +443,10 @@ all six workloads, balanced order and rotated identities. Use paired day
 clusters within workload, 10,000 deterministic resamples, frozen seed and
 conservative undefined-draw treatment. No increase in avoidable worker-hours.
 A simulation cannot qualify the live comparison or replace a real soak.
+With the 75 s allowance above and proven preventable excess on equal virtual
+days, 675 s vs 135, 136 or 75 s to claim gives 600 s vs 60, 61 or 0 s
+avoidable: C/P = 0.10, 61/600 or 0. Only the first and last meet the point
+limit. With missing independent coverage, withhold all three calculations.
 
 **Counting.** Use [#11's ledger](construction.md) and its [reviewed result](https://github.com/TrebuchetDynamics/bloodorbi/issues/11#issuecomment-8250288137),
 not just [reconstructed attempt history](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/delivery_history.py).
@@ -465,7 +536,7 @@ advance baseline maturity, and baseline maturity is not claim eligibility.
 | Eligibility | **INCOMPARABLE** for unlike boundaries. **INCONCLUSIVE** for missing evidence, inadequate power or unresolved uncertainty. **INVALIDATED** for a broken guard, protocol breach or later-discovered defect. Preserve the reason; none earns credit. |
 | Independent verdict | **TARGET ACHIEVED** only under the bound and guard rules below. **REGRESSION** for supported worsening; **IMPROVED BELOW TARGET** for supported improvement demonstrably short of target; otherwise **TARGET NOT ACHIEVED** when the target is ruled out. An interval spanning the target remains **INCONCLUSIVE**. |
 
-**Initial values for every r1 row:** definition under review; B0/B1 context
+**Initial values for every r2 row:** definition under review; B0/B1 context
 only, **BASELINE MISSING** for the controlled endpoint, **INSTRUMENTATION
 REQUIRED**, **CANDIDATE UNAVAILABLE**. Measurement absent on both arms;
 no execution, current or historical numerical result, interval, independent
@@ -476,9 +547,11 @@ none establishes a complete endpoint.
 **Coverage is 16/16; definition completeness = fully specified challenges /
 16** (fraction, higher, all required). Count a challenge only if all required
 cells have every design field, including a named numerical minimum useful
-effect with unit and an approved confidence rule. **0/16 ready at r1**:
-for every cell the practical margin is `unset`, not the aspirational target.
-Block preregistration until an independent reviewer supplies it and approves
+effect with unit and an approved confidence rule. **0/16 ready at r2**:
+the minimum useful effect is `unset` for every cell of 01–16, including both
+07 quantiles and the 01 exploratory tiers. Targets are not practical margins.
+Any unspecified statistical guard margin is also `unset`, not implicit zero.
+Block preregistration until independent authority fills all gaps and approves
 the cell design under [#377](https://github.com/TrebuchetDynamics/bloodorbi/issues/377).
 
 ### Inference and worked decisions
@@ -487,8 +560,9 @@ For positive comparable P and C, show raw units and signed absolute change
 **C − P** with intervals. Lower: factor **P/C**, reduction **100(P−C)/P**.
 Higher: factor **C/P**, increase **100(C−P)/P**. Report bounded changes in
 percentage points. A zero denominator is undefined, never infinity. Do not
-calculate a comparative factor for zero or missing values. With positive P
-and zero C the percent change remains computable; show exposure and bounds.
+report a fold improvement for zero or missing values. With positive P and
+zero C the percent change and C/P = 0 remain computable; show exposure and
+bounds. Missing observations never enter as zero.
 
 Default formal rule per cell: predeclare a one-sided 95% **upper** confidence
 bound on C/P at most 0.10 for lower, or **lower** bound at least 10 for higher.
@@ -498,6 +572,18 @@ guardrail. Freeze method, pairing or cluster unit, confidence level, family-wise
 adjustment, repetitions, seed, quantile convention, precision, tail support and
 sensitivity rules before sampling. Use the stricter applicable rule. Compare
 unrounded bounds. A point estimate alone cannot establish achievement.
+
+For **each statistical guard** preregister its own ID, population, measure,
+unit, direction, numerical limit, interval method, side, adjusted confidence
+level and decision rule. Require its own supported upper bound ≤ maximum or
+lower bound ≥ minimum (both sides for a band). Missing or inconclusive support
+withholds credit without proving regression. A confirmed breach invalidates;
+any hard safety failure disqualifies regardless of statistical bounds.
+
+For 16, suppose the one-sided 95% upper bound on idle C/P is 0.09 and the
+observed change in avoidable worker-hours per matched day is zero. Require a
+separate one-sided 95% upper bound on worker-hours C − P ≤ 0. A bound of 0
+passes that guard; +0.01 or missing does not. None excuses unsafe admission.
 
 The following are arithmetic and refusal fixtures, **not measurements**.
 Illustrative intervals are stipulated, not inferred from two numbers.
@@ -548,6 +634,11 @@ evidence loss, unauthorized transfer or simultaneous queue owners.
   separate execution engine qualification, explicit selection, safe upgrade
   and rollback. Sixteen challenge rows cannot replace the engine receipt.
 
+Before any seal, match the dossier to the externally approved #197 profile
+revision under #198 independent control. Reject even an otherwise complete
+historical 16-gate profile missing Gate 17 **before #220 seals it**. This is
+not the valid count of evidence rows preceding Gate 14.
+
 Require independent approval, [dossier #216](https://github.com/TrebuchetDynamics/bloodorbi/issues/216),
 [seal #220](https://github.com/TrebuchetDynamics/bloodorbi/issues/220),
 [replay #231](https://github.com/TrebuchetDynamics/bloodorbi/issues/231) and
@@ -555,8 +646,9 @@ Require independent approval, [dossier #216](https://github.com/TrebuchetDynamic
 Gates 1–13 and 15–17 must pass first (16/16 evidence rows), then independent
 [Gate 14 decision #232](https://github.com/TrebuchetDynamics/bloodorbi/issues/232)
 (17/17 after acceptance). No historical smaller profile, score or issue
-closure authorizes handover. Separate explicit operator authorization remains
-necessary. No trial, promotion or publication is granted here.
+closure authorizes handover. Require separate explicit operator
+[transfer permission #233](https://github.com/TrebuchetDynamics/bloodorbi/issues/233);
+otherwise Generation Zero remains in control. No trial, promotion or publication is granted here.
 
 ## Replay this record
 
