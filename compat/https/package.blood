@@ -1,0 +1,9 @@
+Package {
+    name: "https-probe"
+    entry: "bloodorbi.https.main"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["curl_version", "curl_easy_option_by_name"]
+        linux: Link { libs: ["curl"] }
+    }
+}
