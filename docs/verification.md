@@ -33,7 +33,7 @@ git status --porcelain
 ```
 
 Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
-30 native tests executed and passed (three CLI and 27 execution, none skipped
+35 native tests executed and passed (three CLI and 32 execution, none skipped
 or refused), an ELF 64-bit x86-64 executable and `Native CLI smoke passed`.
 The CLI tests call `main`
 with Blood's test argument and capture layers. The shell only drives tools and
@@ -67,29 +67,34 @@ From the root after bootstrap:
 (cd bloodorbi && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'execution:')
 ```
 
-Expect 27 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
+Expect 32 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
 seam, not a CLI command or an engine trial. Start a `Recording` with the
 controller's current key. Call `observe` once per sealed record, including
 rejected and truncated records. The controller supplies `Capture`, **not**
 the engine. Nonzero handles refer to immutable private records (including
 manifest and pin), not credentials or guessed IDs. `NotCreated` precedes
 allocation, `NoId` means the protocol has none, `Missing` is a gap. A missing
-expected native session on the current assignment is a gap, not evidence
-of another lease. A replay binds its handle even when the native event ID
+attempt, lease or expected native session on an otherwise matching receipt
+is a gap, not proof of another owner. A replay binds its handle even when the native event ID
 already identifies a duplicate; conflicting reuse is not counted again.
 On an ID-less channel require exclusive custody, one outstanding turn and a stable
 original record handle across replay. Without this association don't attribute
 by time or content. Use separate operation IDs for concurrent activities of
 the same kind and each physical submission. Keep each native request and its
 stop on the same producer/channel with the same request ID. Concurrent turns
-on one channel need distinct request IDs. A late broker send remains counted
+on one channel need distinct request IDs. Without a matching engine turn,
+a terminal must identify a unique open broker submission by request ID;
+an operation label alone cannot disambiguate concurrent sends. Queued steering
+and follow-ups require matching dispositions before exit. A delivered follow-up
+also needs its own terminal. A late broker send remains counted
 but cannot establish a usable turn. An ambiguous reply or a usable reply
 first observed after the terminal or process exit cannot close a gap. If a
 conflicting record changes operation, neither operation can rely on that
 record for authority or restore evidence. Parents name earlier journal positions.
 Validated pairs also carry dependencies: a tool result depends on its start
-without requiring a redundant native parent. A terminal records `UnknownOutcome` if its operation or a causal ancestor's
-operation still has an unverified required write, a running tool or an open
+without requiring a redundant native parent. A terminal records `UnknownOutcome`
+if its operation or a causal ancestor's operation still has an unverified
+required write, a running tool or an open
 model request. Unrelated work may finish independently before process exit.
 Later readback cannot erase a gap at either boundary. Match a required write
 and its readback by operation and request ID (including `NoId`). Native
@@ -113,7 +118,9 @@ controls cover BO10X-FAILURE-001 and BO10X-HARNESS-017. Compare a scoped
 broker reply to its witnessed submission, not local readiness, stdout or a
 scheduled resume. A native resume response alone remains `Unverified`;
 require an independently verified copy and matching observed position for
-`Restored`. No candidate, conformance, grant or performance result follows.
+`Restored`. After process exit a new continuation claim stays in the journal
+but cannot establish live recovery in that scope. No candidate, conformance,
+grant or performance result follows.
 
 ## Reproduce the Arch Linux PR check
 
@@ -216,7 +223,7 @@ conformance result.
   reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
 
 To prove failure propagation after bootstrap, run this separate negative
-control. Expect exit **1**, `2 != 0`, 29 passed and one failed, before the
+control. Expect exit **1**, `2 != 0`, 34 passed and one failed, before the
 release build. Only the disposable copy is changed and discarded.
 
 ```sh

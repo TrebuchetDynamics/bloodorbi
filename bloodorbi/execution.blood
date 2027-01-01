@@ -150,9 +150,13 @@ priv fn decode_record(c: Capture, bytes: std.bytes.Bytes) -> EngineFact {
     token_fact(p.event)
 }
 
+priv fn mandatory_ids(k: EngineKey) -> [u64; 12] {
+    [k.project, k.issue, k.run, k.base, k.manifest, k.pin, k.assignment,
+     k.attempt, k.worker, k.lease, k.role, k.authority_scope]
+}
+
 priv fn valid_key(k: EngineKey) -> bool {
-    for ref in [k.project, k.issue, k.run, k.base, k.manifest, k.pin, k.assignment,
-                k.attempt, k.worker, k.lease, k.role, k.authority_scope] {
+    for ref in mandatory_ids(k) {
         if ref == 0 { return false }
     }
     if k.session == .NotCreated { return k.native_session == .NotCreated && (k.scope == .NotCreated || k.scope is .Id(n) && n != 0) }
@@ -186,12 +190,17 @@ priv fn ownership(r: Recording, k: EngineKey) -> Delivery {
     if k == r.current { return .Normalized }
     // A different lease or allocated ID is stale. Absent identity on the
     // current assignment cannot prove that a frame belongs to someone else.
-    let expected = EngineKey { scope: k.scope, session: k.session, native_session: k.native_session, ..r.current.clone() }
-    if k != expected { return .Stale }
+    if k.generation != r.current.generation { return .Stale }
+    let expected = mandatory_ids(r.current)
+    let actual = mandatory_ids(k)
+    let missing = false
+    for i in 0..actual.len() {
+        if actual[i] == 0 { missing = true } else if actual[i] != expected[i] { return .Stale }
+    }
     for pair in [(k.scope, r.current.scope), (k.session, r.current.session), (k.native_session, r.current.native_session)] {
         if pair.0 is .Id(n) && n != 0 && pair.0 != pair.1 { return .Stale }
     }
-    if k.session != .NotCreated || k.native_session != .NotCreated { return .Gap }
+    if missing || k.session != .NotCreated || k.native_session != .NotCreated { return .Gap }
     if k.scope != .NotCreated && k.scope != r.current.scope { return .Gap }
     for e in r.events {
         if e.delivery != .Normalized { continue }
@@ -265,6 +274,9 @@ priv fn paired(before: EngineFact, after: EngineFact) -> bool {
         .CancelRequest => after == .CancelConfirmed,
         .EffectRequired => after == .EffectVerified,
         .PermissionRequest => after == .Granted,
+        .Steer(.Queued) => after is .Steer(_),
+        .FollowUp(.Queued) => after is .FollowUp(_),
+        .FollowUp(.Delivered) => after is .Started | .Ack | .Terminal(_),
         _ => false
     }
 }
@@ -290,10 +302,11 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     }
     let op = c.operation
     if fact == .Cleanup && !exited { return .Gap }
-    if exited && fact is .Exit(_) | .Signal(_) | .Launched | .Ready | .Created { return .Conflict }
+    if exited && fact is .Exit(_) | .Signal(_) | .Launched | .Ready | .Created | .Continued |
+        .Reconstructed | .ResumeClaim | .PositionRead { return .Conflict }
     if (exited || terminal_seen(r, op)) && fact is .Terminal(_) | .Response(.Usable) | .CancelRequest | .CancelConfirmed |
         .Started | .Ack | .EffectRequired | .ToolRequest | .ToolStart | .PermissionRequest | .Granted |
-        .ModelRequest | .Waiting | .Streaming { return .Conflict }
+        .ModelRequest | .Waiting | .Streaming | .Steer(_) | .FollowUp(_) { return .Conflict }
     if fact == .CancelConfirmed && !has_fact(r, op, .CancelRequest) { return .Gap }
     if fact is .ToolResult | .ToolFailure {
         if !has_fact(r, op, .ToolStart) { return .Gap }
@@ -312,12 +325,19 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
         let .Some(copy) = c.checkpoint else { return .Gap }
         if copy.owner != c.key || copy.digest == 0 { return .Bad }
     }
-    if fact is .Started | .Ack | .Terminal(_) && ambiguous_turn(r, c) { return .Conflict }
+    if fact is .Started | .Ack | .FollowUp(.Delivered) | .Terminal(_) {
+        let submission_only = fact is .Terminal(_) && !engine_turn(r, op)
+        if ambiguous_turn(r, c, submission_only) { return if submission_only { .Gap } else { .Conflict } }
+    }
     // A controller operation may contain both tool and model activity. Match
     // native requests within each pair, never against the other activity.
     for prior in r.events {
         let p = prior.capture
-        if prior.delivery != .Normalized || p.operation != op || !paired(prior.fact, fact) { continue }
+        if prior.delivery != .Normalized || p.operation != op { continue }
+        if (prior.fact is .Steer(_) && fact is .Steer(_)) || (prior.fact is .FollowUp(_) && fact is .FollowUp(_)) {
+            if prior.fact == fact || !paired(prior.fact, fact) { return .Conflict }
+        }
+        if !paired(prior.fact, fact) { continue }
         if p.request_id != c.request_id { return .Gap }
         // These receipts may cross producers, but not request boundaries.
         if prior.fact is .CancelRequest | .EffectRequired | .PermissionRequest { continue }
@@ -327,20 +347,34 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
 }
 
 // Concurrent turns sharing a producer epoch require distinct native IDs.
-priv fn indistinguishable(c: Capture, p: Capture) -> bool {
-    p.source == c.source && p.channel == c.channel &&
-        (p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id)
+priv fn overlaps_request(c: Capture, p: Capture) -> bool {
+    p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id
 }
 
-priv fn ambiguous_turn(r: Recording, c: Capture) -> bool {
+priv fn indistinguishable(c: Capture, p: Capture) -> bool {
+    p.source == c.source && p.channel == c.channel && overlaps_request(c, p)
+}
+
+priv fn engine_turn(r: Recording, op: u64) -> bool {
+    has_fact(r, op, .Started) || has_fact(r, op, .Ack) || has_fact(r, op, .FollowUp(.Delivered))
+}
+
+priv fn ambiguous_turn(r: Recording, c: Capture, submission_only: bool) -> bool {
     let closed = Set.new<u64>()
     for e in r.events {
         if e.delivery == .Normalized && e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
     }
     for e in r.events {
-        if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .Submitted) { continue }
+        if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .FollowUp(.Delivered) | .Submitted) { continue }
         let p = e.capture
-        if p.operation != c.operation && !closed.contains(p.operation) && indistinguishable(c, p) { return true }
+        // Without an engine start or acknowledgement, the terminal must
+        // identify one open broker submission across the session. Producer
+        // equality cannot correlate an engine receipt to a broker send.
+        if submission_only && e.fact == .Submitted {
+            if p.operation == c.operation {
+                if p.request_id != c.request_id { return true }
+            } else if !closed.contains(p.operation) && overlaps_request(c, p) { return true }
+        } else if p.operation != c.operation && !closed.contains(p.operation) && indistinguishable(c, p) { return true }
     }
     false
 }
@@ -396,7 +430,7 @@ priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
     // Keep counting physical broker sends, even when they violate the turn
     // boundary. Never attribute such a send to a previously completed turn.
     if e.fact == .Submitted {
-        if ambiguous_turn(r, e.capture) { return .Some(.Partial) }
+        if ambiguous_turn(r, e.capture, false) { return .Some(.Partial) }
         for p in r.events {
             if p.delivery != .Normalized { continue }
             if p.fact is .Exit(_) | .Signal(_) { return .Some(.Partial) }
@@ -406,13 +440,13 @@ priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
     match e.fact {
         .Failure(f) => .Some(f),
         .Response(.Usable) => .None,
-        .Denied | .Refusal | .Response(_) => .Some(.Refused),
+        .Denied | .Refusal | .Response(_) | .Steer(.Rejected) | .FollowUp(.Rejected) => .Some(.Refused),
         .TransportLoss | .Interrupted => .Some(.UnknownOutcome),
         .Terminal(_) if terminal_outstanding(r, e.capture) => .Some(.UnknownOutcome),
         .Exit(code) if code != 0 => .Some(.Partial),
         .Signal(_) | .Terminal(.Failed) | .Terminal(.Cancelled) => .Some(.Partial),
         .Terminal(.Complete) if has_fact(r, op, .CancelRequest) ||
-            (!has_fact(r, op, .Started) && !has_fact(r, op, .Ack) && !has_fact(r, op, .Submitted)) => .Some(.Partial),
+            (!engine_turn(r, op) && !has_fact(r, op, .Submitted)) => .Some(.Partial),
         .Unknown | .ToolFailure | .Incompatible | .Finding(_) => .Some(.Partial),
         _ => .None
     }
@@ -450,8 +484,10 @@ priv fn evidence_gap(r: Recording) -> Option<EngineFailure> {
         if e.failure != .None { partial = true }
         if e.delivery != .Normalized { continue }
         if e.fact is .EffectRequired | .ToolStart | .ModelRequest && outstanding(r, op) { return .Some(.UnknownOutcome) }
-        if e.fact is .Started | .Ack | .Submitted && !terminal_seen(r, op) { partial = true }
+        if e.fact is .Started | .Ack | .Submitted | .FollowUp(.Delivered) && !terminal_seen(r, op) { partial = true }
         if e.fact == .ToolRequest && !has_fact(r, op, .ToolStart) { partial = true }
+        if e.fact == .Steer(.Queued) && !has_fact(r, op, .Steer(.Delivered)) && !has_fact(r, op, .Steer(.NoTurn)) { partial = true }
+        if e.fact == .FollowUp(.Queued) && !has_fact(r, op, .FollowUp(.Delivered)) && !has_fact(r, op, .FollowUp(.NoTurn)) { partial = true }
         if e.fact == .PermissionRequest && !has_fact(r, op, .Granted) && !has_fact(r, op, .Denied) { partial = true }
         if e.fact == .Submitted && observed_authority(r, op) != .Usable { partial = true }
         if e.fact == .CancelRequest && !has_fact(r, op, .CancelConfirmed) { partial = true }
