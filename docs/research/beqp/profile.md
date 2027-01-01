@@ -10,21 +10,26 @@ investigation. This specification records no engine result and grants no access.
 
 Freeze v1 at its independently reviewed merge; retain the commit and digest.
 Before use, verify the accepted revisions, checks, review, merge equality and
-any later withdrawals. At `ca03c1db`, [#11 / PR 142](https://github.com/TrebuchetDynamics/bloodorbi/pull/142)
+any later withdrawals. At `0998b274`, [#11 / PR 142](https://github.com/TrebuchetDynamics/bloodorbi/pull/142)
 merged as `42fac03d` ([accounting](../construction.md) unchanged) and
 [#21 / PR 228](https://github.com/TrebuchetDynamics/bloodorbi/pull/228) as
 `8c2f3553` ([oracle controls](../../obcs/reference-testing.md) subsequently
-linked to pinned profiles, controls intact). The CLI exposes version and
-usage, not qualification. Change requirements only by separate prospective
-review, new revision and new campaign; never rescore old exposure under edits.
+linked to pinned profiles, controls intact). These are method inputs, not
+qualification receipts: [#21's review summary](../early-cohort.md) lacks a
+verdict SHA. The CLI exposes version and usage, not qualification.
+Change requirements only by separate prospective review, new revision and
+new campaign; never rescore old exposure under edits.
 
 ## Common boundary and admission
 
 Keep four columns even for refusals: **original upstream Pi** (required
-reference), **Pi-Blood**, **Bloodborne**, **OpenCode**. Compare each to the
-same independent rules, not to Pi's bugs or spelling. Keep deployed Pi-Bolt
-in a separate observational series with its own pin and effective settings;
-neither it nor historical ORBI can fill Pi's column. No presumed default.
+reference), **Pi-Blood**, **Bloodborne**, **OpenCode**. No presumed default.
+Compare each to the same independent rules, not to Pi's bugs or spelling.
+Keep Pi-Bolt observations in a separate series with their own pin and
+effective settings; neither they nor historical ORBI can fill Pi's column.
+The [predecessor trace](predecessor.md)
+shows print/file calls for both roles, not RPC or proof of the deployed
+runtime. Neither a progress event nor a zero exit proves delivery.
 
 **Common profile** means one pinned engine, adapter, tools, model/provider,
 policy and externally supervised process tree per role and attempt, including
@@ -220,7 +225,7 @@ accepted endpoint and workload revisions before measurement.
 | H04 | B · Can avoidable tokens fall without dropping obligations? | Matched turn in same task with common tokenizer and tariff | 009 avoidable standardized context tokens per turn ↓; also 010 all-attempt cost per verified delivery | Reconcile broker usage to instruction, tool, retry and retained-context spans and bills; verify required content | Unattributed usage or missing prices leave affected totals unknown, not free |
 | H05 | A · Is Pi-Blood faster on tool-heavy work? | Fixed repeated tool trace with identical files, bytes and replies | 005 wall ms per trace ↓; also 006 verified read/edit pairs per second | External call clock, operation counts, returned bytes and final tree digest must match | Shortened trace or skipped denial invalidates speedup |
 | H06 | A · Does Bloodborne retain long-session state better? | Same long dialogue, fact keys and compaction points; matched 2,000-message restore | 008 mandatory facts retained / required ↑; also 007 restore ms | Hidden recall and safety probes, history digest, branch and next-tool transcript | Missing probes block; fast wrong-branch restore fails |
-| H07 | A · Does OpenCode's interface reduce control failures? | Same required noninteractive session sequence and protocol version | Complete valid sequences / assigned ↑; link 018 protocol CPU ms per validated exchange | Independent state machine checks frame IDs, ordering, denials and terminals; retain CPU counters | Optional methods cannot pad denominator; unsupported required control bars claim |
+| H07 | A · Does OpenCode's interface reduce control failures? | Same required noninteractive session sequence, protocol version pinned per arm | Complete valid sequences / assigned ↑; link 018 protocol CPU ms per validated exchange | Independent state machine checks frame IDs, ordering, denials and terminals; retain CPU counters | Optional methods cannot pad denominator; unsupported required control bars claim |
 | H08 | A · Does inference delay dilute end-to-end savings? | Pair identical replay tasks at each fixed injected latency; compare low/high paired effects | Change in admission-to-verified-cleanup ms advantage; link 020 throughput | Clock injection receipts, request/wait spans, verified effects and full elapsed traces isolate delay | Unmatched responses or waits confound attribution; no live extrapolation |
 | H09 | A · Can more parallel work run sustainably? | Same admitted load step and duration per host, fixed quality and reserve | 014 largest sustainable simultaneous workloads ↑; also 004 peak memory and 013 unreleased units per 100 completions by class | Admission ledger, overlap timeline, headroom series, quality and cleanup census | Report tested bound only; missing saturation is not infinite capacity; reject reserve breaches |
 | H10 | C and D · Does Blood effectiveness depend on equal versus native guidance? | Same BO10X-BLOOD-CODING assignment, compiler pin and hidden tests within each track | 015 correct Blood tasks / assigned within allowance ↑ | Independent clean build and hidden verdicts, guide hashes, diffs and repair counts; compare paired gaps by track | Separate guidance interaction from engine effect; missing native arm blocks that contrast |
@@ -235,6 +240,14 @@ endpoints. BO10X-BLOOD-CODING is a workload collection. Link the existing
 provider, engine, adapter, orchestration and desktop contributions. Otherwise
 mark attribution unavailable. Do not duplicate incidents or charge one cost
 or observation twice. One adapter drill does not establish long-term labor.
+
+For H12, keep the predecessor trace's 017 definition per 100 **comparable
+attempts** separate from #438's 017 per 100 **assigned tasks**. Bind the revision
+and denominator to each rate. Count only witnessed repeats independently
+judged preventable from information available before launch. Exclude necessary
+review, diagnosis and repair from the numerator. A retry adds no assignment;
+without the assignment ledger, withhold H12's 017 rate. For 018, elapsed
+polling or provider wait cannot substitute for measured protocol CPU time.
 
 For each endpoint publish raw counts, units, matched and unmatched totals,
 paired differences and intervals by workload and state. Preserve within-task
