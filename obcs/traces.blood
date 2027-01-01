@@ -50,9 +50,9 @@ priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding,
         if repeated { continue }
         originals.push(s.clone())
         end.modes.push(s.run.clone())
-        // Each receipt carries its own binding. A faulty completion must not
-        // drop frames or move subsequent observations into different slots.
-        if s.run.scope == l.scope && s.run.binding == b && s.run.trace && !series.used.insert(s.register.handle.clone()) {
+        // The register establishes custody even when the completion is damaged.
+        // Credit is separate: still observe each independently bound frame.
+        if !s.register.handle.is_empty() && !series.used.insert(s.register.handle.clone()) {
             l.faults.push("reused tape")
             rejected.push(originals.len() - 1)
         }
@@ -126,6 +126,10 @@ priv fn ancestors(steps: Vec<Step>, id: str) -> Set<str> {
     parents
 }
 
+priv fn follows(steps: Vec<Step>, index: u64, after: str) -> bool {
+    position(steps, after) < index && ancestors(steps, steps[index].id).contains(after)
+}
+
 priv fn outcome(steps: Vec<Step>, a: Assertion) -> str {
     let result = "absent"
     for i in 0..steps.len() {
@@ -133,7 +137,7 @@ priv fn outcome(steps: Vec<Step>, a: Assertion) -> str {
         if s.fact.operation != a.effect { continue }
         if a.predicate == "never" { return "seen" }
         if result != "absent" { return "repeated" }
-        result = if position(steps, a.after) < i && ancestors(steps, s.id).contains(a.after) { "once-after" } else { "before" }
+        result = if follows(steps, i, a.after) { "once-after" } else { "before" }
     }
     result
 }
@@ -203,24 +207,36 @@ priv fn normalize(r: Register, mut steps: Vec<Step>, mut invalid: Vec<str>) {
     }
 }
 
-priv fn reversed_edges(steps: Vec<Step>, index: u64) -> Vec<str> {
+// Compare the full set: two occurrences can both precede the same direct
+// parent yet differ on an earlier prerequisite. Ignore order among peers.
+priv fn reversed_dependencies(steps: Vec<Step>, index: u64) -> Vec<str> {
+    let prior = ancestors(steps, steps[index].id)
     let reversed = Vec.new<str>()
-    for p in steps[index].parents {
-        if position(steps, p) >= index { reversed.push(p.clone()) }
+    for i in (index + 1)..steps.len() {
+        if prior.contains(steps[i].id) { reversed.push(steps[i].id.clone()) }
     }
+    reversed.sort()
     reversed
+}
+
+// Without a usable register only literal fields and the graph are comparable.
+priv fn same_step(a: Step, b: Step, normalized: bool) -> bool {
+    if normalized { return a == b }
+    a.parents == b.parents && a.fact.operation == b.fact.operation && a.fact.actor == b.fact.actor &&
+        a.fact.head == b.fact.head && a.fact.grant == b.fact.grant && a.fact.payload == b.fact.payload &&
+        a.fact.worker == b.fact.worker && a.fact.epoch == b.fact.epoch
 }
 
 // Compare both directions by stable occurrence, never by wall clock or
 // vector position. Ignore order only where there is no causal edge.
-priv fn differences(left: Vec<Step>, right: Vec<Step>, left_invalid: Vec<str>, right_invalid: Vec<str>) -> Vec<str> {
+priv fn differences(left: Vec<Step>, right: Vec<Step>, left_invalid: Vec<str>, right_invalid: Vec<str>, normalized: bool) -> Vec<str> {
     let changed = Vec.new<str>()
     for i in 0..left.len() {
         let j = position(right, left[i].id)
         // Failed transformations retain raw values, not role names. Even
         // byte equality cannot identify a raw token with a normalized role.
         if j == right.len() || left_invalid.contains(left[i].id) != right_invalid.contains(left[i].id) ||
-            left[i] != right[j] || reversed_edges(left, i) != reversed_edges(right, j) {
+            !same_step(left[i], right[j], normalized) || reversed_dependencies(left, i) != reversed_dependencies(right, j) {
             changed.push(left[i].id.clone())
         }
     }
@@ -259,7 +275,7 @@ priv fn checked_tape(s: Sample) -> Vec<Step> fails { Invalid } {
 
 // Keep every changed ID, but don't charge a single witnessed defect twice
 // (notably when #34 has frozen exactly that reference failure).
-priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: Vec<Receipt>, mut charged: Set<str>) -> bool {
+priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: Vec<Receipt>, normalized: bool, mut charged: Set<str>) -> bool {
     let i = position(expected, key)
     let j = position(events, key)
     for o in witnessed {
@@ -270,7 +286,7 @@ priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: V
                 // A single #34 finding covers only one extra occurrence.
                 return charged.insert(o.assertion.clone())
             }
-            if i < expected.len() && o.actual == "before" && events[j] == expected[i] { return true }
+            if i < expected.len() && o.actual == "before" && same_step(events[j], expected[i], normalized) { return true }
         }
     }
     false
@@ -281,58 +297,61 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
     let modes = Vec.new<ModeDiff>()
     let violations = Vec.new<str>()
     let rejected = arm.rejected.clone()
-    if l.binding.arm != role || !valid_spec(spec, l) {
-        l.faults.push("invalid trace contract or arm")
-    } else {
-        for i in 0..arm.samples.len() {
-            if arm.rejected.contains(i) { continue }
-            let s = arm.samples[i].clone()
-            let id = s.run.mode.clone()
-            if s.run.scope != l.scope || s.run.binding != l.binding { continue }
-            let required = false
-            for mode in l.scenario.modes { if mode.id == id { required = true } }
-            if !required { continue }
-            if !s.run.trace {
-                if !s.raw.is_empty() { l.faults.push("$id: unexpected tape") }
-                continue
-            }
-            let events = checked_tape(s) catch { Invalid { field, .. } => {
-                rejected.push(i)
-                l.faults.push("$id: $field")
-                continue
-            } }
-            // Check the independent assertion frames against the raw actions.
-            // An omitted observation stays unchecked under #34; don't invent it.
-            let witnessed = Vec.new<Receipt>()
-            for o in l.observations {
-                if o.mode != id { continue }
-                let .Some(a) = assertion_at(l.scenario, id, o.assertion) else { continue }
-                if outcome(events, a) != o.actual { l.faults.push("$id/${o.assertion}: inconsistent observation") }
-                else if violates(a, o.actual) { witnessed.push(o.clone()) }
-            }
-            if !valid_register(s.register) {
-                l.faults.push("$id: invalid allocation register")
-                continue
-            }
-            let invalid = Vec.new<str>()
-            normalize(s.register, mut events, mut invalid)
-            let changed = differences(spec.steps, events, [], invalid)
-            let charged = Set.new<str>()
-            for key in changed {
-                // An extra occurrence has no frozen counterpart. Even when
-                // its presence is accounted for, its declared edges still bind.
-                if position(spec.steps, key) == spec.steps.len() {
-                    for parent in reversed_edges(events, position(events, key)) {
-                        violations.push("$id/$key: before $parent")
-                    }
-                }
-                if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed, mut charged) {
-                    violations.push("$id/$key: trace divergence")
-                }
-            }
-            let first = frontier(spec, spec.steps, events, changed)
-            modes.push(ModeDiff { mode: id, normalized: events, invalid, changed, first })
+    let contract = l.binding.arm == role && valid_spec(spec, l)
+    if !contract { l.faults.push("invalid trace contract or arm") }
+    // Coverage depends on the tape itself, even if comparison is unavailable.
+    for i in 0..arm.samples.len() {
+        if arm.rejected.contains(i) { continue }
+        let s = arm.samples[i].clone()
+        let id = s.run.mode.clone()
+        if s.run.scope != l.scope || s.run.binding != l.binding { continue }
+        let checks = Vec.new<Assertion>()
+        for mode in l.scenario.modes { if mode.id == id { checks = mode.assertions.clone() } }
+        if checks.is_empty() { continue }
+        if !s.run.trace {
+            if !s.raw.is_empty() { l.faults.push("$id: unexpected tape") }
+            continue
         }
+        let events = checked_tape(s) catch { Invalid { field, .. } => {
+            rejected.push(i)
+            l.faults.push("$id: $field")
+            continue
+        } }
+        if !contract { continue }
+        // Check the independent assertion frames against the raw actions.
+        // An omitted observation stays unchecked under #34; don't invent it.
+        let witnessed = Vec.new<Receipt>()
+        for o in l.observations {
+            if o.mode != id { continue }
+            let .Some(a) = assertion_at(l.scenario, id, o.assertion) else { continue }
+            if outcome(events, a) != o.actual { l.faults.push("$id/${o.assertion}: inconsistent observation") }
+            else if violates(a, o.actual) { witnessed.push(o.clone()) }
+        }
+        let normalized = valid_register(s.register)
+        let invalid = Vec.new<str>()
+        if normalized { normalize(s.register, mut events, mut invalid) }
+        else { l.faults.push("$id: invalid allocation register") }
+        let changed = differences(spec.steps, events, [], invalid, normalized)
+        let charged = Set.new<str>()
+        for key in changed {
+            // A repeat accounts for multiplicity, not permission to bypass
+            // either the declared edges or the assertion's prerequisite.
+            if position(spec.steps, key) == spec.steps.len() {
+                let j = position(events, key)
+                let reversed = reversed_dependencies(events, j)
+                for a in checks {
+                    if a.predicate == "once" && a.effect == events[j].fact.operation &&
+                        !reversed.contains(a.after) && !follows(events, j, a.after) { reversed.push(a.after.clone()) }
+                }
+                for parent in reversed { violations.push("$id/$key: before $parent") }
+            }
+            if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed, normalized, mut charged) {
+                violations.push("$id/$key: trace divergence")
+            }
+        }
+        if !normalized { continue }
+        let first = frontier(spec, spec.steps, events, changed)
+        modes.push(ModeDiff { mode: id, normalized: events, invalid, changed, first })
     }
     Judgment { report: conclude_with(l, arm.end, violations, rejected), modes }
 }
@@ -346,12 +365,12 @@ priv fn comparable(j: Judgment) -> bool {
 // candidate borrow a reference observation even across that boundary.
 priv fn disjoint(left: TraceArm, right: TraceArm) -> TraceArm {
     let used = Set.new<str>()
-    for s in left.samples { if s.run.trace { let _ = used.insert(s.register.handle.clone()) } }
+    for s in left.samples { if !s.register.handle.is_empty() { let _ = used.insert(s.register.handle.clone()) } }
     for o in left.ledger.observations { let _ = used.insert(o.observation.clone()) }
     let arm = right.clone()
     let overlap = left.ledger.binding.instance == right.ledger.binding.instance
     for i in 0..right.samples.len() {
-        if right.samples[i].run.trace && used.contains(right.samples[i].register.handle) {
+        if used.contains(right.samples[i].register.handle) {
             arm.rejected.push(i)
             overlap = true
         }
@@ -375,7 +394,7 @@ priv fn compare_traces(spec: TraceSpec, left: TraceArm, right: TraceArm) -> Comp
         for a in reference.modes {
             for b in candidate.modes {
                 if a.mode != b.mode { continue }
-                let changed = differences(a.normalized, b.normalized, a.invalid, b.invalid)
+                let changed = differences(a.normalized, b.normalized, a.invalid, b.invalid, true)
                 for key in changed { delta.push("${a.mode}/$key") }
                 for key in frontier(spec, a.normalized, b.normalized, changed) { first.push("${a.mode}/$key") }
             }
