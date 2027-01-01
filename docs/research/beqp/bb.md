@@ -152,8 +152,10 @@ are the helper inventory, not proof of installed versions:
   (`blood/ai/utils/identity.blood:4-20`); despite “always” in the README,
   `blood/ai/api/request.blood:11-11` allows override. Web tools use a fixed
   0.1.0 agent string, DuckDuckGo and page fetches (2 MiB download, 64 KiB
-  text; `blood/ai/tools/web_tools.blood:1-28`). No dedicated analytics or
-  executable self-updater identified in sampled code; absence **unverified**.
+  text; `blood/ai/tools/web_tools.blood:1-28`). The CLI rejects leading
+  `update` and `install` (`blood/app/cli/args.blood:90-90`,
+  `blood/app/cli/args.blood:115-118`). No dedicated analytics or automatic
+  executable update identified in sampled code; absence **unverified**.
   Distinguish installer latest downloads, compiler/package fetch, OAuth,
   model discovery/cache refresh, web, MCP, exports and helper-owned traffic.
   `BLOODBORNE_DATA_DIR` or adjacent data can replace the compiled catalog;
@@ -240,7 +242,7 @@ Line key (short names in backticks):
 | Operation | Map | Documented | Implementation and consequence | Test inventory | Future probe; forbidden effect |
 | --- | --- | --- | --- | --- | --- |
 | Entry | A | `C:381-381` stdin RPC | `M:279-286`, `M:333-361` local `--mode rpc` joins engine, not print/JSON. `M:242-257` interactive resume needs terminal. | `blood/app/cli/args_tests.blood:12-16`, `scripts/verify-native.sh:100-126` | Exercise explicit synthetic path without TTY; no picker or attach fallback. |
-| Profile | P | `B:146-146` shared | `M:364-372`, `blood/app/cli/session_choice.blood:13-47` independent agent/session roots and possible cross-project lookup. | `blood/app/cli/args_tests.blood:79-84` option only; `blood/app/startup_tests.blood:33-61` trust | Vary synthetic roots and conflicting variables; reject inheritance, peer reads or writes. |
+| Profile | P | `B:146-146` shared | `M:364-372`, `blood/app/cli/session_choice.blood:13-47` separately selectable roots; cross-project ID lookup can consume RPC input before readiness (below). | `blood/app/cli/args_tests.blood:79-84` option only; `blood/app/startup_tests.blood:33-61` trust; `blood/app/cli/session_choice_tests.blood:35-95` opening, not pre-RPC prompt | Vary synthetic roots, conflicting variables and ID prefixes; reject inheritance, peer reads or writes. |
 | Schema | S | `B:145-145` v3 append and unknown bytes preserved | `blood/agent/session/session.blood:101-134`, `blood/agent/session/session.blood:220-232`: read differs from load; lossy decode, skip invalid lines, accept version ≥3 here, repair newline or replace older file. `blood/agent/session/migrate.blood:10-59` v1 IDs, parents and compaction relink; legacy hook rename. | `blood/agent/session/migrate_tests.blood:13-64`, `blood/agent/session/session_tests.blood:22-45`, `blood/agent/session/session_tests.blood:129-169`; title at `blood/agent/session/session_tests.blood:63-69` only exercises wrong type | Compare opaque entries, IDs, branch and refusal on future version; no implicit rewrite of input. |
 | Extensions | U | `B:214-218` no TS tools/extensions or JS Hunt | `C:88-88`, `blood/agent/resources/sources.blood:223-260` list and warn, not load. Notices may not reach RPC. | `blood/app/startup_tests.blood:33-51`, `blood/app/cli/args_tests.blood:12-15` also rejects RPC @file | Inert synthetic markers; no execution or claim that an extension policy ran. |
 | Framing | P | `C:381-381` commands, no bound stated | `R:1-49` forked reader and forwarder, unbounded inbox; line limit 67,108,864, not `M:6-6` print limit. I/O, malformed UTF-8 or TooLong → End with “Failed to parse command: input is not readable as UTF-8 lines”, stderr and exit 1 after drain. | `T:64-83` CR/blank/JSON, not reader limits | Bound total bytes, queue and time externally. Split multibyte and test limit ±1, EOF fragment; no silent truncation or live backlog. |
@@ -248,9 +250,9 @@ Line key (short names in backticks):
 | Errors | D | — | `P:59-79`, `P:311-329`, `P:849-874`: strip final CR, ignore whitespace, one JSON object; invalid → idless parse failure. Optional string id only, unknown type or missing string fails. Response command/success plus optional data or error. | `T:77-83`, `T:289-295` | Malformed then valid, duplicate/numeric IDs, wrong types; no miscorrelation or inferred success from exit 0. |
 | Stream | A | `B:205-205` todos | `P:5-57`, `P:90-144`, `P:160-167`, `O:55-156`: encode before updating cache/reply. Agent, turn, message, tool, retry, compaction and approval records; agent_end may retry, agent_settled has aborted, no request ID. Internal Reset, Notice, TrustRequest, Closed not forwarded as such. | `T:177-186`, `T:242-252` | Serialize one job, unique IDs, bound raw stream; independently join effects. Reject duplicate terminal, missing answer or old event. |
 | Prompt | S | — | `P:171-172`, `P:346-365` prompt requires string message. Idle allocates job, sends Prompt, replies started; busy fails unless streamingBehavior steer/followUp → queued. `E:209-249`, `E:462-467` expand skills/templates; missing model can just complain. | `T:64-75`, `ET:69-82`, `ET:94-100` | Missing model then valid request: require actual broker receipt and final answer, never credit disposition or settlement alone. |
-| Queue | S | — | `P:367-387`, `P:189-190` steer/follow_up say queued even idle (then count job); set_steering_mode/set_follow_up_mode accept all or one-at-a-time. `E:134-173`, `D:45-68`, `D:92-115`, `blood/agent/loop/loop.blood:86-101`, `blood/agent/loop/policy.blood:51-58`: idle promotes to prompt; steering first, follow-up only without more work or steering. Late messages can run before settlement. Abort leaves queued work. | `T:93-95`, `T:123-130`, `ET:89-93`, `ET:211-224` | Race tool, idle, abort and replacement. No reordering, lost constraint or stale work in next session. |
+| Queue | S | — | `P:367-387`, `P:189-190` steer/follow_up say queued even when RPC sees no jobs (then count one); set_steering_mode/set_follow_up_mode accept all or one-at-a-time. `E:134-173`, `D:45-68`, `D:92-115`, `blood/agent/loop/loop.blood:86-101`, `blood/agent/loop/policy.blood:51-58`: an idle desk promotes to prompt; its job count differs from RPC's (below). Steering first, follow-up only without more work or steering. Late messages can run before settlement. Abort leaves queued work. | `T:93-95`, `T:123-130`, `ET:89-93`, `ET:211-224` | Race tool, idle, abort and replacement. No reordering, lost constraint or stale work in next session. |
 | Clear | P | — | `P:185-188`, `P:399-412`, `D:70-90`: clear_queue waits for Dequeued; first waiter gets steering/followUp texts, not images or already taken work. | `T:85-92` | Clear mixed blocks twice; no phantom deletion or replay. |
-| Readback | P | `B:205-205` get_state | `P:306-310`, `P:690-775`, `P:794-818`, `E:571-590`: get_state combines jobs/busy and cached status; get_messages excludes system; get_session_stats counts calls, usage, cache, cost and conditional context estimate. get_last_assistant_text skips empty aborted replies, trims or returns null. | `T:160-186` | Poll across abort and reset, compare private history and bills. No stale answer, inferred policy or cost credit. |
+| Readback | P | `B:205-205` get_state | `P:306-310`, `P:690-775`, `P:794-818`, `E:571-590`: get_state combines jobs/busy and cached status; get_messages excludes system; get_session_stats counts calls, usage, cache, cost and conditional context estimate. get_last_assistant_text skips empty aborted replies; data.text is trimmed or null. | `T:160-186` | Poll across abort and reset, compare private history and bills. No stale answer, inferred policy or cost credit. |
 
 ### Discovery, permissions and tools
 
@@ -284,7 +286,7 @@ Line key (short names in backticks):
 | EOF | F | `R:14-14` stdin and core | `P:81-88`, `P:130-158`: deny current and future asks, Quit once when jobs and pending empty. Closed fails pending; `R:51-117` event channel loss becomes Closed; waits for **both** end and closure. Lost settlement can stall. `R:119-131` sends commands before records, ignores send result, broken output disables writes and sets 1, doesn't stop work. | `T:279-295`, `T:315-347` no broken-pipe or process-tree proof | Drop stream, keep stdin open on crash, close mid-tool. No success on missing terminal, hang or surviving child. |
 | Route | V | `B:190-191` providers | `M:76-112`, `blood/ai/provider.blood:136-207`: API, credential and program routing precede real result. Artifact and provider identity not attested by wire. | `blood/ai/provider_tests.blood:100-139`, `blood/ai/provider_tests.blood:169-205` | Verify approved actor, pin, model, settings, retries and bill; reject alternate route or replay. |
 
-Three source-level counterexamples for a later controller:
+Source-level counterexamples for a later controller (possible paths, not observations):
 
 1. `prompt` → `started` → no model → internal error notice → settlement.
    `O:127-132` suppresses the notice; `P:106-111` can even apply it to
@@ -300,6 +302,23 @@ Three source-level counterexamples for a later controller:
    `blood/tools/bash_tests.blood:88-97` **expects** a delayed file after
    shell return. Engine join, EOF, exit 0 and an empty parent PID slot are
    all insufficient. Never admit a shared directory on process separation.
+4. With `--mode rpc --session <id-prefix>` matching only another project,
+   `M:39-50` and `M:242-257` call session selection **before** RPC. The fork
+   question precedes the interactive check (`blood/app/cli/session_choice.blood:38-54`,
+   `blood/app/cli/session_choice.blood:69-83`). It writes plain text to stdout
+   (`M:383-383`) and reads stdin: the first JSON query can become a non-yes
+   answer, producing “Aborted.” and exit **0** without an RPC response.
+   The opening tests call `open_session` directly (`blood/app/cli/session_choice_tests.blood:23-33`).
+   Require a validated absolute fixture path, never ID search or prompt handling.
+5. `set_auto_retry` followed immediately by `steer` can leave EOF waiting
+   for a settlement that never comes. The setting adds no RPC job, so
+   `P:367-377` counts the steer as a new one. But the desk counts even the
+   setting (`E:134-155`, `E:307-311`). If steering arrives while that job
+   is active, `D:92-115` can hand it back as a prompt within the same job.
+   `E:164-173` emits Settled based on the **original** command, not that
+   prompt. With no other events to retire the job, `P:146-150` withholds
+   Quit. `ET:211-224` tests the desk, not this interleaving. Probe both
+   orders under an external deadline; never infer idle from a settings reply.
 
 ## Independent outcomes
 
@@ -404,8 +423,10 @@ Standard depth restricted to the assigned public corpus, ResearchForge OSS
 plan only, manual interpretation, no discovery sweep or clone. One reader;
 stopped at scope cap. Eight candidate metadata calls, 100 selected text GETs
 (100/523 blobs, not exhaustive), three origin/compiler metadata calls and
-ten context texts (three Pi, six Blood, one historical comparison). No
-inaccessible selected inputs. No archive, image, executable or real profile
+ten context texts (three Pi, six Blood, one historical comparison). Review
+re-read 30 of those candidate texts and the comparison, adding only
+`blood/app/cli/session_choice_tests.blood` (blob `92163c338a4ce582dcd2fd516a8c1d0e6deaafc3`)
+at the same pin. No inaccessible selected inputs. No archive, image, executable or real profile
 inspection. To reconstruct the sample, use `timeout 20 gh api` GETs relative
 to `repos/sxnzs/bloodborne`: repository itself, `git/refs/tags/v0.5.3`,
 returned commit then tree with `?recursive=1`, `releases?per_page=3`,
