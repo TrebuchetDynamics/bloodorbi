@@ -251,7 +251,7 @@ above; the last six rows specialize the stop and isolation probes.
 | prepare | M | M | M | M | Stage disposable roots externally; no inherited home or discovered service. |
 | create | D | D | D | D | New session or public session creation; check identity, not just reset acknowledgement. |
 | checkpoint | M | M | M | ? | Quiesce and seal persisted histories with leaf and journal; HTML is not restart state. No complete portable server snapshot established. |
-| restore | D | D | D | M | Verify native switch on a copy; Bloodborne may switch despite failure. Verify existing server session and location before continuation, not implicit creation. |
+| restore | D | D | D | ? | Verify native switch on a copy; Bloodborne may switch despite failure. OpenCode restore from a verified checkpoint copy is unknown. |
 | reconstruct | M | M | M | M | Host composes fresh bounded context from verified state, not a native resume claim. |
 | recover | M | M | M | M | External effect ledger and fencing; no automatic continuation credit. |
 | submit | D | D | D | D | Prompt disposition or inbox admission; neither is final. |
@@ -271,6 +271,14 @@ above; the last six rows specialize the stop and isolation probes.
 | tool-stop | M | M | M | M | Separate shell abort is not all tools; check detached children, refresh helpers, phase races and server jobs respectively. |
 | model-stop | M | M | M | M | Verify provider cessation and billing independently of local abort, settlement or interrupt. |
 | shutdown | M | M | M | M | Signal or EOF disposal, delayed close, possible wait for settlement, or service shutdown respectively; require external empty-tree proof. |
+
+**OpenCode continuation is not restore.** Before continuing a live session,
+verify the server instance, location, session identity and ownership. Refuse
+missing IDs rather than implicitly creating a session. A positive restore
+mapping requires separately reviewed evidence that the fenced predecessor's
+verified checkpoint copy opens under the same role and owner at the recorded
+branch leaf and effect cursor. Reconstruction instead starts a fresh session
+from approved facts and the reconciled journal.
 
 ### Three partial paper traces
 
@@ -302,11 +310,12 @@ above; the last six rows specialize the stop and isolation probes.
 After [native bootstrap](../verification.md#clean-run), from the root run
 `timeout 60 scripts/blood run --offline docs/architecture/check.blood`.
 Expect exit 0, four binding rows, 21 operation pairs, 27 four-way capability
-rows and local links checked. The in-memory copies must report `Rejected:
-operation cancel`, `Rejected: domain transport` and `Rejected: binding rights`.
-On an original failure restore the required operation, neutral event type or
-restricted grant and rerun. Replay the paper examples against the rows;
-structural coverage does not validate prose, run an engine or pass OBCS.
+rows and local links checked. The seven execution controls must report
+`Rejected: operation cancel` once, `Rejected: domain transport` four times and
+`Rejected: binding rights` twice. On an original failure restore the required
+operation, neutral wording or exact rights table and rerun. Replay the paper
+examples against the rows; structural coverage does not validate prose, run
+an engine or pass OBCS.
 
 Inputs at frozen `43e5f0e4`: #406 `f7fb5da` → `0998b27`, #407 `a4c39fd` →
 `a431a02`, #408 `b681328` → `a4fa6d4`. Equal head and merge trees for each;

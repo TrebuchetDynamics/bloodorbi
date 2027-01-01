@@ -78,38 +78,45 @@ fn contract(page: str) -> str {
     for brand in ["opencode", "bloodborne", "pi-blood", "pirpc", "pi.rpc"] {
         if neutral.contains(brand) { return "domain transport" }
     }
-    let rights = [
-        "| Reference | Pinned baseline only | None |",
-        "| Experimental | Named trial operations only | None |",
-        "| Qualification | Sealed evaluation only | None |",
-        "| Production | Separately accepted binding only | Fresh operational grant required |"
-    ]
+    let rights = "| Binding | Permitted scope | Operational grant |\n| --- | --- | --- |\n"
+    rights.push("| Reference | Pinned baseline only | None |\n")
+    rights.push("| Experimental | Named trial operations only | None |\n")
+    rights.push("| Qualification | Sealed evaluation only | None |\n")
+    rights.push("| Production | Separately accepted binding only | Fresh operational grant required |\n")
     let operations = "discover:MXR install:MHR configure:MXR resolve:MXR prepare:MHW create:MXW"
     operations.push(" checkpoint:OXW restore:OXW reconstruct:OXW recover:MHW submit:MXW observe:MXR")
     operations.push(" steer:OXW follow-up:OXW cancel:MHF force:MHF state:MXR usage:MHR cost:MHR finalize:MHW dispose:MHF")
     let rules = operations.split(" ")
     let paths = Vec.new<str>()
-    let grants: u64 = 0
-    let binding = "| Binding | Permitted scope | Operational grant |"
     let traces = "| Operation | Rule | Input and prerequisite | Positive → final evidence | Refusal → record and action |"
-    if !parts[0].contains("$binding\n| --- | --- | --- |\n") || !parts[0].contains("$traces\n| --- | --- | --- | --- | --- |\n") { return "contract columns" }
-    for line in parts[0].lines() {
-        if !line.starts_with("|") || line.starts_with("| --- |") || line == binding || line == traces { continue }
-        if grants < rights.len() {
-            if line != rights[grants] { return "binding rights" }
-            grants += 1
-            continue
-        }
+    let tables = parts[0].split("$traces\n| --- | --- | --- | --- | --- |\n")
+    if tables.len() != 2 { return "contract columns" }
+    // Require the whole rights block and no other rows before the operations.
+    let grants = tables[0].split("\n$rights\n")
+    if grants.len() != 2 || grants[0].contains("|") || grants[1].contains("|") { return "binding rights" }
+    for raw in tables[1].lines() {
+        if !raw.contains("|") { continue }
+        let line = raw.trim()
         if paths.len() >= rules.len() { return "extra operation" }
         let rule = rules[paths.len()].split(":")
         let cells = line.split("|")
-        if cells.len() != 7 || !cells[6].is_empty() || cells[1].trim() != rule[0] || cells[2].trim() != rule[1] { return "operation ${rule[0]}" }
+        if cells.len() != 7 || !cells[0].is_empty() || !cells[6].is_empty() || cells[1].trim() != rule[0] || cells[2].trim() != rule[1] { return "operation ${rule[0]}" }
         for i in 3..6 {
-            if cells[i].trim().is_empty() { return "missing trace ${rule[0]}" }
+            // V1 uses prose and one neutral result code, not mixed-case,
+            // dotted or underscore-separated wire identifiers.
+            let trace = cells[i].trim().replace("cleanup_unconfirmed", "cleanup")
+            if trace.is_empty() { return "missing trace ${rule[0]}" }
+            for j in 1..trace.len() {
+                let prev = trace.byte(j - 1)
+                let next = trace.byte(j)
+                let upper = next >= 'A' && next <= 'Z'
+                if (prev == '_' || prev == '.') && (upper || (next >= 'a' && next <= 'z')) { return "domain transport" }
+                if prev >= 'a' && prev <= 'z' && upper { return "domain transport" }
+            }
         }
         paths.push(rule[0].clone())
     }
-    if grants != rights.len() || paths.len() != rules.len() { return "incomplete contract" }
+    if paths.len() != rules.len() { return "incomplete contract" }
     for extra in ["concurrency", "roots", "server", "tool-stop", "model-stop", "shutdown"] { paths.push(extra.clone()) }
     let header = "| Path | Original Pi | Pi-Blood | Bloodborne | OpenCode | Source basis and limits |"
     if !parts[1].contains("\n$header\n| --- | --- | --- | --- | --- | --- |\n") { return "candidate columns" }
@@ -142,10 +149,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError,
         if line.starts_with("| cancel | MHF |") { removal = "$line\n" }
     }
     if removal.is_empty() { std.sys.Stdio.eprintln("Missing cancel control"); return 1 }
+    let trial = "| Experimental | Named trial operations only | None |"
     for fault in [
         (removal, "", "operation cancel"),
         ("ordered progress, tool and terminal records", "OpenCodeEvent", "domain transport"),
-        ("Named trial operations only | None", "Named trial operations only | Production", "binding rights")
+        ("| observe | MXR | Subscribe before send", "| observe | MXR | PiPrintEvent: Subscribe before send", "domain transport"),
+        ("ordered progress, tool and terminal records", "agent_end", "domain transport"),
+        ("Truncated terminal", "session.execution.succeeded: Truncated terminal", "domain transport"),
+        ("Named trial operations only | None", "Named trial operations only | Production", "binding rights"),
+        (trial, "$trial\n | Experimental | Trial | Production |", "binding rights")
     ] {
         let actual = contract(spec.replace(fault.0, fault.1))
         if actual != fault.2 { std.sys.Stdio.eprintln("Expected ${fault.2}, got '$actual'"); return 1 }
