@@ -325,9 +325,11 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
         let .Some(copy) = c.checkpoint else { return .Gap }
         if copy.owner != c.key || copy.digest == 0 { return .Bad }
     }
+    // Delivery opens the next turn; a later start or ack may confirm it, not vice versa.
+    if fact == .FollowUp(.Delivered) && engine_turn(r, op) { return .Conflict }
     if fact is .Started | .Ack | .FollowUp(.Delivered) | .Terminal(_) {
-        let submission_only = fact is .Terminal(_) && !engine_turn(r, op)
-        if ambiguous_turn(r, c, submission_only) { return if submission_only { .Gap } else { .Conflict } }
+        let terminal = fact is .Terminal(_)
+        if ambiguous_turn(r, c, terminal) { return if terminal && !engine_turn(r, op) { .Gap } else { .Conflict } }
     }
     // A controller operation may contain both tool and model activity. Match
     // native requests within each pair, never against the other activity.
@@ -359,7 +361,7 @@ priv fn engine_turn(r: Recording, op: u64) -> bool {
     has_fact(r, op, .Started) || has_fact(r, op, .Ack) || has_fact(r, op, .FollowUp(.Delivered))
 }
 
-priv fn ambiguous_turn(r: Recording, c: Capture, submission_only: bool) -> bool {
+priv fn ambiguous_turn(r: Recording, c: Capture, terminal: bool) -> bool {
     let closed = Set.new<u64>()
     for e in r.events {
         if e.delivery == .Normalized && e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
@@ -367,12 +369,11 @@ priv fn ambiguous_turn(r: Recording, c: Capture, submission_only: bool) -> bool 
     for e in r.events {
         if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .FollowUp(.Delivered) | .Submitted) { continue }
         let p = e.capture
-        // Without an engine start or acknowledgement, the terminal must
-        // identify one open broker submission across the session. Producer
-        // equality cannot correlate an engine receipt to a broker send.
-        if submission_only && e.fact == .Submitted {
+        // Even a started turn's terminal could belong to another open broker
+        // send. Compare across producers before either operation can close.
+        if terminal && e.fact == .Submitted {
             if p.operation == c.operation {
-                if p.request_id != c.request_id { return true }
+                if p.request_id != c.request_id && !engine_turn(r, c.operation) { return true }
             } else if !closed.contains(p.operation) && overlaps_request(c, p) { return true }
         } else if p.operation != c.operation && !closed.contains(p.operation) && indistinguishable(c, p) { return true }
     }
