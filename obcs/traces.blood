@@ -230,9 +230,14 @@ priv fn reversed_dependencies(steps: Vec<Step>, index: u64) -> Vec<str> {
     reversed
 }
 
-// Without a usable register only literal fields and the graph are comparable.
+// Without a usable register compare the frozen step against the raw event.
 priv fn same_step(a: Step, b: Step, normalized: bool) -> bool {
     if normalized { return a == b }
+    // Only /tmp/<token> can become a root role. Every segment below it is literal.
+    let expected = a.fact.path.split("/")
+    let raw = b.fact.path.split("/")
+    if expected.len() < 2 || raw.len() != expected.len() + 2 { return false }
+    for i in 1..expected.len() { if expected[i] != raw[i + 2] { return false } }
     a.parents == b.parents && a.fact.operation == b.fact.operation && a.fact.actor == b.fact.actor &&
         a.fact.head == b.fact.head && a.fact.grant == b.fact.grant && a.fact.payload == b.fact.payload &&
         a.fact.worker == b.fact.worker && a.fact.epoch == b.fact.epoch
@@ -297,7 +302,7 @@ priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: V
                 // A single #34 finding covers only one extra occurrence.
                 return charged.insert(o.assertion.clone())
             }
-            if i < expected.len() && o.actual == "before" && same_step(events[j], expected[i], normalized) { return true }
+            if i < expected.len() && o.actual == "before" && same_step(expected[i], events[j], normalized) { return true }
         }
     }
     false

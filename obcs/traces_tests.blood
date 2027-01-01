@@ -582,6 +582,25 @@ test "trace: invalid allocation register cannot mask a literal path escape" {
     assert report.ledger.faults == ["cold: invalid allocation register"]
 }
 
+test "trace: invalid register leaves only the path root unknown" {
+    let cold = sample("candidate", "cold")
+    cold.register.names[0].field = "actor"
+    let t = std.json.decode<Tape>(cold.raw)?
+    for path in ["/tmp/unknown/repo", "/tmp/candidate-cold-a/other", "/tmp/unknown/sub/repo"] {
+        t.events[1].fact.path = path.clone()
+        cold.raw = std.json.encode(t)
+        let pair = paired(cold)?
+        let report = pair.candidate.report.clone()
+        assert !pair.compared && report.evidence == "COMPLETE"
+        assert report.ledger.faults == ["cold: invalid allocation register"]
+        if path == "/tmp/unknown/repo" {
+            assert report.result == "ERROR" && report.causes.is_empty()
+        } else {
+            assert report.result == "FAIL" && report.causes == ["cold/read-a: trace divergence"]
+        }
+    }
+}
+
 test "trace: invalid allocation register cannot mask a duplicate request" {
     let cold = sample("candidate", "cold")
     let t = std.json.decode<Tape>(cold.raw)?

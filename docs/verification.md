@@ -42,8 +42,8 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 58 native tests passed (eight reader, six registry, 14 result ledger,
-eight BEQP, 22 causal trace; none skipped or refused), deliberate process refusals for a missing prior,
+findings, 59 native tests passed (eight reader, six registry, 14 result ledger,
+eight BEQP, 23 causal trace; none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`. The inventory smoke checks 69 empty-set gaps,
 67 gaps with two synthetic bindings and rejection of missing, linked, swapped,
@@ -56,9 +56,10 @@ for recovery, and the [result precedence table](obcs/results.md) and
 [local comparison guide](obcs/results.md#compare-synthetic-traces) for ledger and trace controls.
 The trace replay checks fresh versus reused captures after a damaged completion
 and rejects absence on a broken tape even with a contract error or a second
-completion for the same mode. It detects a duplicate request and a literal
-`..` path escape despite a bad register, distinguishes two premature publications
-by whether they also precede `return`, and checks timing even for a frozen repeat.
+completion for the same mode. Despite a bad register it detects a duplicate
+request, a `..` path escape and a changed suffix without guessing the root.
+It distinguishes two premature publications by whether they also precede
+`return` and checks timing even for a frozen repeat.
 To run only the native suite vectors after bootstrap:
 
 ```sh
