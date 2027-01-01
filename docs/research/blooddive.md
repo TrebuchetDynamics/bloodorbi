@@ -41,24 +41,24 @@ verify    11a28cbf2cb3c2915410378eaa02fb52e521b58189988a679ef5468294e0ca1f
 
 ## Repeat from the worktree root
 
-Public metadata (one pass, exit 0) and [source check](blooddive.sh). Bash
-5.2 for `pipefail` on streamed checks, Git 2.43, GNU tar, curl 8.5, jq 1.7,
-`gh` 2.104 for metadata only. No upstream files extracted. Only the source
-check is a repeatable pin comparison; run it in each private environment.
+Run this [source-only check](blooddive.sh) in each fresh private environment
+on **Ubuntu 24.04 x86-64** (preflight: `/usr/lib/x86_64-linux-gnu/libc.so.6`).
+Use Bash 5.2 for `pipefail` on streamed checks, Git 2.43, GNU tar, gzip,
+coreutils, diffutils, sed, curl 8.5 and jq 1.7. Allow anonymous HTTPS to
+`api.github.com` and `codeload.github.com` only. No `gh`, credentials,
+display or compiler needed. No upstream files extracted.
 
 ```bash
-set -eu -o pipefail
-D=TrebuchetDynamics/blooddive
-T=1f5db8d4cce0e6437ddc9c4ba92831795f73ac4f
-timeout 15 gh release list -R "$D" --limit 50 --exclude-drafts --json tagName,isImmutable,publishedAt
-timeout 20 env -i PATH=/usr/bin:/bin curl -qfsS --proto '=https' --max-time 15 --max-filesize 1048576 "https://api.github.com/repos/$D/tags" | jq 'map(.name)'
-timeout 15 gh pr view 37 -R "$D" --json state,headRefOid,mergeCommit
-timeout 15 gh run list -R "$D" --commit "$T" --limit 5 --json event,headSha,conclusion,url
-mkdir -p .orbi
-bad=$(mktemp -d "$PWD/.orbi/path.XXXXXX")
-trap 'rm -rf "$bad"' EXIT
-for name in blood blooddive curl git sha256sum; do ln -s /bin/false "$bad/$name"; done
-timeout 90 env -i PATH="$bad" /bin/bash docs/research/blooddive.sh
+(
+    set -eu
+    PATH=/usr/bin:/bin
+    mkdir -p .orbi
+    bad=$(mktemp -d "$PWD/.orbi/path.XXXXXX")
+    trap 'rm -rf "$bad"' EXIT
+    mkdir "$bad/home"
+    for name in blood blooddive curl git sha256sum; do ln -s /bin/false "$bad/$name"; done
+    env -i HOME="$bad/home" PATH="$bad" /usr/bin/timeout 90 /bin/bash docs/research/blooddive.sh
+)
 ```
 
 Expected exit **0** ends `BloodDive source verified; executable BLOCKED`.
@@ -76,6 +76,23 @@ never install a workaround. The libc check uses an absent path against the
 [declared FFI](https://github.com/TrebuchetDynamics/blooddive/blob/1f5db8d4cce0e6437ddc9c4ba92831795f73ac4f/desk/package.blood),
 not a loader test or approval of the printed host hash. Scratch removed;
 no install, desktop, MCP session, service, provider or account operation.
+
+## Historical metadata inspection (not a replay step)
+
+One pass on public records, exit 0. `gh` 2.104 may require authentication;
+its result limits were **not** byte caps. Do not run these queries in the
+builder or provide credentials to reproduce them. A future metadata refresh
+requires separate anonymous, time- and byte-bounded reads.
+
+```text
+set -eu -o pipefail
+D=TrebuchetDynamics/blooddive
+T=1f5db8d4cce0e6437ddc9c4ba92831795f73ac4f
+timeout 15 gh release list -R "$D" --limit 50 --exclude-drafts --json tagName,isImmutable,publishedAt
+timeout 20 env -i PATH=/usr/bin:/bin curl -qfsS --proto '=https' --max-time 15 --max-filesize 1048576 "https://api.github.com/repos/$D/tags" | jq 'map(.name)'
+timeout 15 gh pr view 37 -R "$D" --json state,headRefOid,mergeCommit
+timeout 15 gh run list -R "$D" --commit "$T" --limit 5 --json event,headSha,conclusion,url
+```
 
 ## Conditions for a later executable receipt (not run)
 
@@ -123,7 +140,8 @@ and [CI](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/52937211378
 at `1606cd5a371ea5a6a85301e50213f0f1b1893eec`, merge `cb654ee0d56eb681e1f16d9d4821c2e7c1a37621`.
 Both ancestors; no revert or change to the version entry/tests, pin, launcher,
 bootstrap, CLI check or visual decision through this base. Join #123's attempt
-to the marked PR, exact tested head, [both native jobs](../verification.md#clean-run),
+to [PR #547](https://github.com/TrebuchetDynamics/bloodorbi/pull/547),
+exact tested head, [both native jobs](../verification.md#clean-run),
 source check, independent review and merge via the Runner. Pending at authorship;
 repeat on head change, check for reverts. Neither closure nor green native CI
 qualifies BloodDive. Model/cost unknown.
