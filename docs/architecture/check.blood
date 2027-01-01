@@ -102,13 +102,16 @@ fn contract(page: str) -> str {
         let cells = line.split("|")
         if cells.len() != 7 || !cells[0].is_empty() || !cells[6].is_empty() || cells[1].trim() != rule[0] || cells[2].trim() != rule[1] { return "operation ${rule[0]}" }
         for i in 3..6 {
-            let trace = cells[i].trim()
+            // V1 uses prose and one neutral result code, not mixed-case,
+            // dotted or underscore-separated wire identifiers.
+            let trace = cells[i].trim().replace("cleanup_unconfirmed", "cleanup")
             if trace.is_empty() { return "missing trace ${rule[0]}" }
-            // V1 trace cells use prose, not mixed-case wire identifiers.
             for j in 1..trace.len() {
                 let prev = trace.byte(j - 1)
                 let next = trace.byte(j)
-                if prev >= 'a' && prev <= 'z' && next >= 'A' && next <= 'Z' { return "domain transport" }
+                let upper = next >= 'A' && next <= 'Z'
+                if (prev == '_' || prev == '.') && (upper || (next >= 'a' && next <= 'z')) { return "domain transport" }
+                if prev >= 'a' && prev <= 'z' && upper { return "domain transport" }
             }
         }
         paths.push(rule[0].clone())
@@ -151,6 +154,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError,
         (removal, "", "operation cancel"),
         ("ordered progress, tool and terminal records", "OpenCodeEvent", "domain transport"),
         ("| observe | MXR | Subscribe before send", "| observe | MXR | PiPrintEvent: Subscribe before send", "domain transport"),
+        ("ordered progress, tool and terminal records", "agent_end", "domain transport"),
+        ("Truncated terminal", "session.execution.succeeded: Truncated terminal", "domain transport"),
         ("Named trial operations only | None", "Named trial operations only | Production", "binding rights"),
         (trial, "$trial\n | Experimental | Trial | Production |", "binding rights")
     ] {

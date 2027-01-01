@@ -310,8 +310,8 @@ from approved facts and the reconciled journal.
 After [native bootstrap](../verification.md#clean-run), from the root run
 `timeout 60 scripts/blood run --offline docs/architecture/check.blood`.
 Expect exit 0, four binding rows, 21 operation pairs, 27 four-way capability
-rows and local links checked. The five execution controls must report
-`Rejected: operation cancel` once, `Rejected: domain transport` twice and
+rows and local links checked. The seven execution controls must report
+`Rejected: operation cancel` once, `Rejected: domain transport` four times and
 `Rejected: binding rights` twice. On an original failure restore the required
 operation, neutral wording or exact rights table and rerun. Replay the paper
 examples against the rows; structural coverage does not validate prose, run
