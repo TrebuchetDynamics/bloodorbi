@@ -12,7 +12,7 @@ release checksum nor a tool list establishes who can act. Keep the current
 owner and [predecessor](predecessor.md) unchanged. Pursue only the missing
 proofs below, then require a separate [admission decision](profile.md).
 
-BloodOrbi base `a4fa6d42f7e17895b86c0fc53eaeeb806d1e68ec`, run/attempt
+Initial BloodOrbi base `a4fa6d42f7e17895b86c0fc53eaeeb806d1e68ec`, run/attempt
 `8926056d`. Checked closures, ancestry and changes since the [accepted trees](../early-cohort.md):
 #5 / PR 80 `e29927a9` retains the standalone package, pin and application
 check; [verification](../../verification.md) adds OBCS. #21 / PR 228
@@ -155,11 +155,20 @@ failure rate. Last column gives a future isolated probe and forbidden result.
 **Claim boundary.** `src/main.blood:5-53` advertises modes, not a versioned
 control API. `README.md:51-81` contrasts Node/TypeScript with plain JS,
 preferred codemode, direct bash and built-in subagents. Only Radius and Claude
-are reported used with real accounts. For wire expectations use the Pi 1.12.0
-comparison in [the caller trace](predecessor.md), not a claim that ORBI uses
-RPC. No separate candidate RPC contract, negotiated version, public SDK or
-permission broker established. The detailed command semantics below are
-implementation observations, not documented promises.
+are reported used with real accounts. No separate candidate RPC contract,
+negotiated version, public SDK or permission broker established. The detailed
+command semantics below are implementation observations, not promises.
+
+**Wire reference.** The [caller trace](predecessor.md) establishes print/file
+use, not deployed RPC. For RPC compare the [original Pi table](pi.md#annotated-protocol-table)
+from #519 at BloodOrbi base `8e92762fb8c1153729d943cb29e50d7ca622cc66`:
+`earendil-works/pi` v1.12.0 at `145f6b3a1f9239e82e587ad60a17290227ae1b55`,
+not its later main. Its framing, errors, prompt and handled rows explain the
+shared LF, ID and disposition conventions. Don't assume identical dispatch:
+Pi's busy path can steer on an invalid truthy behavior; Pi-Blood checks two
+values for ordinary non-slash input. Pi ignores unmatched UI responses;
+Pi-Blood can return an unknown-command error at rest. Compare Busy and
+Dialogs below. Neither source is an independent oracle.
 
 ### Entry, framing and turns
 
@@ -209,10 +218,15 @@ reserved frames at the boundary; no test of these collisions identified.
 Idle abort: **acknowledgement only**. There are three different
 targets: foreground work, the separate client shell lane and retry backoff.
 Model tool calls inside a turn are not the client's `bash` command.
+The original Pi `abort` row traces an idle wait (Wire 447–450, Session
+2721–2739), not a queue clear or proof against pending preflight. Pi-Blood's
+busy reader can acknowledge immediately after requesting cancellation,
+without waiting for the turn to finish. **Neither reply proves child cleanup.**
 
 | Operation | Status | Implementation and consequence | Test inventory only | Future probe; forbid |
 | --- | --- | --- | --- | --- |
 | Abort | partial | `src/rpc.blood:186-188`, `src/rpc.blood:362-370`, `src/rpc.blood:639-640`: idle abort / abort_retry just succeed; abort_bash also bumps shell epoch. Busy abort requests cancellation except for foreground client bash; abort_retry defers at the starting/settled gates, otherwise sends a marker for retry wait (`src/agent.blood:926-938`), not a global stop. | `src/parity/agent_session_bash_persistence_tests.blood:37-78`, `test/e2e.mjs:1062-1124` | Cross each stop with idle, retry, stream, foreground and side shell; no accidental peer stop, late write or unmetered request. |
+| Refresh | semantic difference | `src/compact.blood:603-608` → `src/login.blood:291-305`: stale OAuth during compaction can start a separate refresh. `src/refresh_apart.blood:3-17`, `src/refresh_apart.blood:39-57`, `src/platform.blood:61-65`: background shell, self or PI_REFRESH_PROGRAM override, delayed cleanup (sleep 100). Stop ends the wait, not the helper. `src/login.blood:582-590`, `src/login.blood:256-270` allow a later credential write. | `test/e2e.mjs:1086-1124` explicitly expects aborted compaction, then supplies the refresh response **after process exit** and checks the new token in auth.json. | Delay a synthetic refresh across stop; trace descendants and file changes. Forbid live credentials, unapproved helpers and post-fence writes. |
 | Shell | semantic difference | `src/rpc.blood:179`, `src/rpc.blood:440-450`, `src/rpc.blood:498-505`, `src/rpc.blood:647-657`: normal run selects foreground Work.Bash, user_bash hook or host, delta updates. Cancellation is a **successful result** with cancelled and no exitCode; unstructured non-cancel failure is error. Exclusion from context isn't exclusion from session (`src/agent.blood:358-383`). | `src/parity/rpc_tests.blood:65-97`, `src/parity/agent_session_bash_persistence_tests.blood:160-206` | Compare hook, nonzero, cancel and excluded output to disk and next request; no leaked output or false success. |
 | Beside | semantic difference | `src/rpc.blood:322-329`, `src/rpc.blood:363-364`, `src/rpc.blood:452-496`, `src/rpc.blood:654-657`: during prompt (also goal work), absent user_bash hook, serial side runner with inherited environment and its own stop, epoch polled every 10 ms. abort_bash cancels foreground shell, advances epoch and marks earlier held shells for pre-cancel. Result queued before response, recorded later into current agent. | `src/parity/rpc_bash_beside_tests.blood:6-44` checks ordering and cancel, not ownership across switch. | Stall two shells across switch and stop; no wrong-session write, late spawn or assumption pre-cancel prevents spawn. |
 | Dialogs | partial | `src/rpc.blood:361`, `src/rpc.blood:559-562`, `src/rpc.blood:641-647`: busy extension_ui_response goes to answer sink except goal-prefixed IDs deferred; idle matching goal ID maps cancelled, confirmed or value to goal_answer. No ordinary acknowledgement; unmatched idle response falls through to unknown. | `test/e2e.mjs:1702-1732`, `test/e2e.mjs:2471-2491` | Wrong, stale and missing IDs, EOF mid-question; no approval by timeout or response replay. |
@@ -329,7 +343,7 @@ transitions, assertion IDs, failures and deadlines before any exposure.
 | TOOLS | Shell, Scripts, Children | Join each invocation and nested call to ordered effects; catch a claimed write without state change. |
 | PERMISSIONS | Authority, Tools, Providers | Match grants to process, mount and endpoint journals; reject denied operation through shell, MCP, extension or child. |
 | CONTEXT | Queues, Drain, Compact | Check actual next provider input and preserved policy with known canaries; detect dropped constraint after summary. |
-| CANCELLATION | Abort, Beside, Shutdown, Output | Fence inputs, trace escalation, group and detached descendants and provider stop independently; detect survivor or delayed write. |
+| CANCELLATION | Abort, Refresh, Beside, Shutdown, Output | Fence inputs, trace escalation, group and detached descendants and provider stop independently; detect survivor or delayed write. |
 | VISION | Images | Require BloodDive frame, display lease, delivered pixels and verified input effect; reject stale peer image. No native binding established. |
 | PROVENANCE | Identity, Profiles, Model | Join approved source, build, installed/executed digest, helper tree, effective model, actor, epoch and tested revision; reject previous-pin replay. |
 
@@ -417,7 +431,9 @@ queries, ≤20 s per call. Freeze results before comparing; later windows
 aren't replacements. At the resolved commit read selected raw text only
 (170 GETs including one duplicate, 169 distinct files, ≤4 MB each except
 5 MB README ceiling, ≤12 s each). Stop at scope cap; no failed candidate
-reads. Not an exhaustive code review. Retain reviewed paths, not a vendor copy.
+reads in the initial study. Review also traced `src/refresh_apart.blood`
+(blob `0e3ef66faa866b648e50c9be3db20d031898fcd4`) at the same pin. Not an
+exhaustive code review. Retain reviewed paths, not a vendor copy.
 
 1. **Mechanical:** compare IDs above, Git blob IDs (`git hash-object` on
    unmodified text vs recursive tree), path and line bounds, rendered local
@@ -446,6 +462,10 @@ reads. Not an exhaustive code review. Retain reviewed paths, not a vendor copy.
    effect evidence keeps the path closed; request fresh proof, not a waiver.
    Final-head [native checks](../../verification.md), review, CI and merge
    belong to the delivery record, never to the candidate's pass column.
+   **ODO-0009:** the 01:44:45 UTC pass on [#520](https://github.com/TrebuchetDynamics/bloodorbi/pull/520)
+   covered `c78b0163efaaff32302b437b770b3e25d457cc69` only. The 01:52:07
+   update to `86426031f742d5a41aee6473bee93ec90e226740` incorporated #519.
+   Require direct review and green checks on the final combined revision.
 
 ### Repeat the six editorial controls
 
