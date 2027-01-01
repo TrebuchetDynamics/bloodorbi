@@ -18,6 +18,11 @@ Stdio only, and [no dependencies](../../bloodorbi/package.lock).
 [process](../../compat/process/package.blood) and [data](../../compat/data/package.blood)
 probes grant nothing to this package.
 
+**#419:** `execution.blood` records synthetic
+v1 observations in memory. Its `execution_tests.blood` replays
+exercise the normalization seam in `docs/verification.md`.
+There is no live caller, engine connection or evaluator dependency.
+
 **Planned:** each application owner below names a `bloodorbi/<owner>.blood`
 file in namespace `bloodorbi`, not another package or service. Keep the CLI
 in `main`. Add files only with behavior. Blood 0.0.28 groups files by package;
@@ -253,7 +258,9 @@ grep -Fxq '  deps: []' obcs/package.lock
 inventory() {
   files=$(git ls-files -- bloodorbi obcs) || return 1
   extra=$(git ls-files --others -- bloodorbi obcs) || return 1
-  test -z "$extra" && test "$files" = 'bloodorbi/main.blood
+  test -z "$extra" && test "$files" = 'bloodorbi/execution.blood
+bloodorbi/execution_tests.blood
+bloodorbi/main.blood
 bloodorbi/main_tests.blood
 bloodorbi/package.blood
 bloodorbi/package.lock

@@ -1,0 +1,416 @@
+namespace bloodorbi
+
+// v1. IDs are nonzero, losslessly interned references into controller custody
+// (including revision/digest and native ID bytes), never hashes of prose.
+@derive(Copy, Eq)
+priv enum Identifier { NotCreated, NoId, Missing, Id(u64) }
+
+@derive(Eq)
+priv struct EngineKey {
+    project: u64, issue: u64, generation: u64, run: u64, base: u64,
+    manifest: u64, pin: u64, assignment: u64, attempt: u64, worker: u64,
+    lease: u64, role: u64, scope: Identifier, session: Identifier,
+    native_session: Identifier, authority_scope: u64
+}
+
+@derive(Copy, Eq)
+priv enum Producer { Controller, Supervisor, Observer, Broker, Engine, Stdout }
+@derive(Copy, Eq)
+priv enum Shape { Cli, Lines, Stream }
+@derive(Copy, Eq)
+priv enum EngineFailure { Retryable, Refused, UnknownOutcome, Partial, Fatal }
+@derive(Copy, Eq)
+priv enum Finding { Blocked, Unsupported, Incomplete, Failed }
+@derive(Copy, Eq)
+priv enum Authority { Unresolved, Missing, Expired, Rejected, Usable }
+@derive(Copy, Eq)
+priv enum Recovery { Unverified, Live, Restored, Reconstructed }
+@derive(Copy, Eq)
+priv enum ParseIssue { Oversize, Truncated, Encoding, Version, Syntax }
+@derive(Copy, Eq)
+priv enum Disposition { Queued, Delivered, Rejected, NoTurn }
+@derive(Copy, Eq)
+priv enum AgentResult { Complete, Failed, Cancelled }
+
+@derive(Copy, Eq)
+priv enum EngineFact {
+    Discovered, Incompatible, Launched, Ready, Created, Started, Ack, Message,
+    ToolRequest, ToolStart, ToolResult, ToolFailure, EffectRequired, EffectVerified,
+    ModelRequest, Waiting, Streaming, ModelStop, PermissionRequest, Granted, Denied,
+    Compaction, Usage(u64), Unobservable, AmountPending, Estimate(u64), Price(u64),
+    Steer(Disposition), FollowUp(Disposition), CancelRequest, CancelConfirmed,
+    Terminal(AgentResult), Interrupted, TransportLoss, Exit(i64), Signal(u64), Cleanup,
+    CredentialPresent, Submitted, ResumeScheduled, Response(Authority), Refusal,
+    CheckpointAck, ResumeClaim, CopyVerified, PositionRead, Continued, Reconstructed,
+    Failure(EngineFailure), Finding(Finding), Unknown, Invalid(ParseIssue)
+}
+
+@derive(Eq)
+priv struct Checkpoint { owner: EngineKey, digest: u64, position: u64 }
+
+// Supplied by the trusted capture boundary, never parsed from the peer's
+// bytes. channel is an exclusive producer epoch. Parents are journal indices.
+@derive(Eq)
+priv struct Capture {
+    key: EngineKey, source: Producer, operation: u64, channel: u64, handle: u64,
+    event_id: Identifier, request_id: Identifier = .NoId, native_sequence: Option<u64> = .None,
+    parents: Vec<u64> = [], shape: Shape = .Cli, synthesized: bool = false,
+    monotonic_ns: u64, utc_ns: i64, uncertainty_ns: Option<u64> = .None,
+    checkpoint: Option<Checkpoint> = .None, truncated: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Delivery { Normalized, Stale, Duplicate, Conflict, Gap, Bad, Dropped }
+
+@derive(Eq)
+priv struct Observation {
+    version: u8 = 1, sequence: u64, capture: Capture, bytes: u64, digest: [u8; 32],
+    fact: EngineFact, delivery: Delivery, failure: Option<EngineFailure> = .None,
+    clock_regressed: bool = false
+}
+
+@derive(Eq)
+priv struct Recording { priv current: EngineKey, priv events: Vec<Observation> = [] }
+
+
+// Synthetic projections only. No vendor protocol or free-text interpretation.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Projection { v: u64, event: str }
+
+priv fn token_fact(token: str) -> EngineFact {
+    if token.starts_with("message:") { return .Message }
+    if token.contains(":") {
+        let fields = token.split(":")
+        if !(fields[0] is "usage" | "price" | "estimate" | "signal" | "exit") { return .Unknown }
+        if fields.len() != 2 { return .Invalid(.Syntax) }
+        if fields[0] == "exit" {
+            let parsed: Option<i64> = try std.num.parse_i64(fields[1])
+            let .Some(n) = parsed else { return .Invalid(.Syntax) }
+            if "$n" != fields[1] { return .Invalid(.Syntax) }
+            return .Exit(n)
+        }
+        let parsed: Option<u64> = try std.num.parse_u64(fields[1])
+        let .Some(n) = parsed else { return .Invalid(.Syntax) }
+        if "$n" != fields[1] { return .Invalid(.Syntax) }
+        return match fields[0] {
+            "usage" => .Usage(n), "price" => .Price(n), "estimate" => .Estimate(n),
+            "signal" => .Signal(n), _ => .Unknown
+        }
+    }
+    match token {
+        "discovered" => .Discovered, "incompatible" => .Incompatible,
+        "launch" => .Launched, "ready" => .Ready, "created" => .Created,
+        "start" => .Started, "ack" => .Ack, "tool-request" => .ToolRequest,
+        "tool-start" => .ToolStart, "tool-result" => .ToolResult, "tool-failure" => .ToolFailure,
+        "effect-required" => .EffectRequired, "effect-verified" => .EffectVerified,
+        "model-request" => .ModelRequest, "wait" => .Waiting, "stream" => .Streaming,
+        "model-stop" => .ModelStop, "permission-request" => .PermissionRequest,
+        "granted" => .Granted, "denied" => .Denied, "compaction" => .Compaction,
+        "unobservable" => .Unobservable, "amount-pending" => .AmountPending,
+        "steer-queued" => .Steer(.Queued), "steer-delivered" => .Steer(.Delivered),
+        "steer-rejected" => .Steer(.Rejected), "steer-no-turn" => .Steer(.NoTurn),
+        "follow-up-queued" => .FollowUp(.Queued), "follow-up-delivered" => .FollowUp(.Delivered),
+        "follow-up-rejected" => .FollowUp(.Rejected), "follow-up-no-turn" => .FollowUp(.NoTurn),
+        "cancel" => .CancelRequest, "cancel-confirmed" => .CancelConfirmed,
+        "terminal" => .Terminal(.Complete), "terminal-failed" => .Terminal(.Failed),
+        "terminal-cancelled" => .Terminal(.Cancelled), "interrupted" => .Interrupted, "loss" => .TransportLoss,
+        "cleanup" => .Cleanup, "credential-present" => .CredentialPresent,
+        "submitted" => .Submitted, "resume-scheduled" => .ResumeScheduled,
+        "missing" => .Response(.Missing), "expired" => .Response(.Expired),
+        "rejected" => .Response(.Rejected), "usable" => .Response(.Usable), "refusal" => .Refusal,
+        "checkpoint-ack" => .CheckpointAck, "resume" => .ResumeClaim,
+        "copy-verified" => .CopyVerified, "position-read" => .PositionRead,
+        "continued" => .Continued, "reconstructed" => .Reconstructed,
+        "retryable" => .Failure(.Retryable), "refused" => .Failure(.Refused),
+        "unknown-outcome" => .Failure(.UnknownOutcome), "partial" => .Failure(.Partial),
+        "fatal" => .Failure(.Fatal), "blocked" => .Finding(.Blocked),
+        "unsupported" => .Finding(.Unsupported), "incomplete" => .Finding(.Incomplete),
+        "failed" => .Finding(.Failed), "" => .Invalid(.Syntax), _ => .Unknown
+    }
+}
+
+priv fn decode_record(c: Capture, bytes: std.bytes.Bytes) -> EngineFact {
+    let .Ok(text) = try bytes.to_str() else { return .Invalid(.Encoding) }
+    if c.source == .Stdout { return .Message }
+    if c.shape == .Cli {
+        if !text.starts_with("v1 ") { return .Invalid(.Version) }
+        if text.contains("\n") { return .Invalid(.Syntax) }
+        return token_fact(text[3..])
+    }
+    let stream = c.shape == .Stream
+    let prefix = if stream { "data: " } else { "" }
+    let suffix = if stream { "\n\n" } else { "\n" }
+    if !text.starts_with(prefix) { return .Invalid(.Syntax) }
+    if !text.ends_with(suffix) { return .Invalid(.Truncated) }
+    let body = text[prefix.len()..text.len() - suffix.len()]
+    let .Ok(p) = try std.json.decode<Projection>(body) else { return .Invalid(.Syntax) }
+    if p.v != 1 { return .Invalid(.Version) }
+    if std.json.encode(p) != body { return .Invalid(.Syntax) }
+    token_fact(p.event)
+}
+
+priv fn valid_key(k: EngineKey) -> bool {
+    for ref in [k.project, k.issue, k.run, k.base, k.manifest, k.pin, k.assignment,
+                k.attempt, k.worker, k.lease, k.role, k.authority_scope] {
+        if ref == 0 { return false }
+    }
+    if k.session == .NotCreated { return k.native_session == .NotCreated && (k.scope == .NotCreated || k.scope is .Id(n) && n != 0) }
+    k.scope is .Id(s) && s != 0 && k.session is .Id(id) && id != 0 &&
+        (k.native_session == .NoId || k.native_session is .Id(native) && native != 0)
+}
+
+priv fn witnessed(c: Capture, fact: EngineFact) -> bool {
+    let source = c.source
+    match fact {
+        .Response(_) | .Refusal | .Submitted => source == .Broker && !c.synthesized,
+        .CopyVerified | .PositionRead | .Continued | .Reconstructed | .EffectVerified => source == .Observer && !c.synthesized,
+        .Exit(_) | .Signal(_) | .Cleanup | .Launched | .CredentialPresent => source == .Supervisor && !c.synthesized,
+        .EffectRequired | .CancelRequest | .ResumeScheduled | .Finding(_) => source == .Controller && !c.synthesized,
+        .CancelConfirmed | .CheckpointAck | .Terminal(_) => source == .Engine && !c.synthesized,
+        _ => true
+    }
+}
+
+priv fn has_fact(r: Recording, op: u64, fact: EngineFact) -> bool {
+    for e in r.events {
+        if e.delivery == .Normalized && e.capture.operation == op && e.fact == fact { return true }
+    }
+    false
+}
+
+// Before creation the same assignment may lack scope/session IDs. Never
+// accept that shorter key after allocation or substitute a different scope.
+priv fn owns(r: Recording, k: EngineKey) -> bool {
+    if k == r.current { return true }
+    if k.session != .NotCreated || k.native_session != .NotCreated { return false }
+    if k.scope != .NotCreated && k.scope != r.current.scope { return false }
+    let early = EngineKey { scope: k.scope, session: .NotCreated, native_session: .NotCreated, ..r.current.clone() }
+    if k != early { return false }
+    for e in r.events {
+        if e.delivery != .Normalized { continue }
+        if e.capture.key.session != .NotCreated { return false }
+        if k.scope == .NotCreated && e.capture.key.scope != .NotCreated { return false }
+    }
+    true
+}
+
+priv fn classify(r: Recording, e: Observation) -> Delivery {
+    let c = e.capture
+    if !owns(r, c.key) { return .Stale }
+    if !valid_key(r.current) || c.handle == 0 || c.operation == 0 || c.channel == 0 { return .Bad }
+    if e.fact is .Invalid(.Oversize) | .Invalid(.Truncated) { return .Dropped }
+    for id in [c.event_id, c.request_id] {
+        if !(id is .Id(_) | .NoId) || id == .Id(0) { return .Gap }
+    }
+    let last: Option<u64> = .None
+    let elapsed: u64 = 0
+    let exited = false
+    for prior in r.events {
+        if prior.delivery is .Stale | .Duplicate { continue }
+        let p = prior.capture
+        if prior.delivery == .Normalized {
+            elapsed = p.monotonic_ns
+            if prior.fact is .Exit(_) | .Signal(_) { exited = true }
+        }
+        if p.source != c.source || p.channel != c.channel { continue }
+        if prior.delivery == .Normalized && p.native_sequence is .Some(n) { last = .Some(n) }
+        if (c.event_id != .NoId && c.event_id == p.event_id) || c.handle == p.handle ||
+            (c.native_sequence != .None && c.native_sequence == p.native_sequence) {
+            if c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
+                c.truncated == p.truncated && e.bytes == prior.bytes &&
+                c.parents == p.parents && c.native_sequence == p.native_sequence && c.checkpoint == p.checkpoint &&
+                c.synthesized == p.synthesized && c.shape == p.shape && e.digest == prior.digest { return .Duplicate }
+            return .Conflict
+        }
+    }
+    if e.fact is .Invalid(_) || !witnessed(c, e.fact) { return .Bad }
+    if c.key.session == .NotCreated && !(e.fact is .Discovered | .Incompatible | .Launched | .Ready |
+        .CredentialPresent | .Failure(_) | .Finding(_) | .TransportLoss | .Exit(_) | .Signal(_) | .Cleanup) { return .Gap }
+    if c.monotonic_ns == 0 || c.monotonic_ns < elapsed { return .Gap }
+    if last is .Some(n) {
+        let .Some(next) = c.native_sequence else { return .Gap }
+        if n == std.u64.MAX || next != n + 1 { return .Gap }
+    }
+    lifecycle(r, c, e.fact, exited)
+}
+
+priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> Delivery {
+    let submitted = false
+    for parent in c.parents {
+        if parent == 0 || parent > r.events.len() { return .Gap }
+        let p = r.events[parent - 1]
+        if p.delivery != .Normalized { return .Gap }
+        if p.fact == .Submitted && p.capture.operation == c.operation && p.capture.channel == c.channel &&
+            p.capture.request_id == c.request_id { submitted = true }
+    }
+    if fact is .Response(_) | .Refusal && !submitted { return .Gap }
+    let op = c.operation
+    if fact == .Cleanup && !exited { return .Gap }
+    if exited && fact is .Exit(_) | .Signal(_) | .Terminal(_) | .CancelConfirmed { return .Conflict }
+    if terminal_seen(r, op) && fact is .Terminal(_) | .CancelRequest | .CancelConfirmed |
+        .EffectRequired | .ToolStart | .ModelRequest { return .Conflict }
+    if fact == .CancelConfirmed && !has_fact(r, op, .CancelRequest) { return .Gap }
+    if fact is .ToolResult | .ToolFailure && !has_fact(r, op, .ToolStart) { return .Gap }
+    if fact == .ModelStop && !has_fact(r, op, .ModelRequest) { return .Gap }
+    if fact is .ToolStart | .ModelRequest | .Ack | .CancelConfirmed && has_fact(r, op, fact) { return .Conflict }
+    if fact == .EffectRequired && has_fact(r, op, .EffectVerified) { return .Conflict }
+    if fact is .CopyVerified | .PositionRead {
+        let .Some(copy) = c.checkpoint else { return .Gap }
+        if copy.owner != c.key || copy.digest == 0 { return .Bad }
+    }
+    .Normalized
+}
+
+priv fn terminal_seen(r: Recording, op: u64) -> bool {
+    for e in r.events {
+        if e.delivery == .Normalized && e.capture.operation == op && e.fact is .Terminal(_) { return true }
+    }
+    false
+}
+
+priv fn outstanding(r: Recording, op: u64) -> bool {
+    (has_fact(r, op, .EffectRequired) && !has_fact(r, op, .EffectVerified)) ||
+        (has_fact(r, op, .ToolStart) && !has_fact(r, op, .ToolResult) && !has_fact(r, op, .ToolFailure)) ||
+        (has_fact(r, op, .ModelRequest) && !has_fact(r, op, .ModelStop))
+}
+
+priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
+    if e.delivery is .Stale | .Duplicate { return .None }
+    if e.delivery != .Normalized { return .Some(.Partial) }
+    let op = e.capture.operation
+    match e.fact {
+        .Failure(f) => .Some(f),
+        .Response(.Usable) => .None,
+        .Denied | .Refusal | .Response(_) => .Some(.Refused),
+        .TransportLoss | .Interrupted => .Some(.UnknownOutcome),
+        .Terminal(_) | .Exit(_) | .Signal(_) if outstanding(r, op) => .Some(.UnknownOutcome),
+        .Exit(code) if code != 0 => .Some(.Partial),
+        .Signal(_) | .Terminal(.Failed) | .Terminal(.Cancelled) => .Some(.Partial),
+        .Terminal(.Complete) if has_fact(r, op, .CancelRequest) => .Some(.Partial),
+        .Unknown | .ToolFailure | .Incompatible | .Finding(_) => .Some(.Partial),
+        _ => .None
+    }
+}
+
+// One sealed record per call. Bound before UTF-8 or JSON decoding; retain the
+// full observed size and a digest of at most the first 4096 bytes, not text.
+priv fn observe(mut r: Recording, c: Capture, chunks: [Vec<u8>]) {
+    let raw = std.bytes.Bytes.new()
+    let size: u64 = 0
+    for chunk in chunks {
+        size += chunk.len()
+        raw.push_bytes(chunk.view_of()[..std.num.min(chunk.len(), 4096 - raw.len())])
+    }
+    let fact: EngineFact = if size > 4096 { .Invalid(.Oversize) }
+        else if c.truncated { .Invalid(.Truncated) } else { decode_record(c, raw) }
+    let e = Observation {
+        sequence: r.events.len() + 1, capture: c.clone(), bytes: size, digest: std.crypto.sha256(raw),
+        fact, delivery: .Bad, clock_regressed: !r.events.is_empty() && c.utc_ns < r.events[r.events.len() - 1].capture.utc_ns
+    }
+    e.delivery = classify(r, e)
+    e.failure = failure_at(r, e)
+    r.events.push(move e)
+}
+
+// Evidence gaps only. Absence of a gap is not a success or release decision.
+priv fn evidence_gap(r: Recording) -> Option<EngineFailure> {
+    let partial = false
+    let cleanup = false
+    let exit = false
+    let terminal = false
+    for e in r.events {
+        let op = e.capture.operation
+        if e.failure == .Some(.UnknownOutcome) { return .Some(.UnknownOutcome) }
+        if e.failure != .None { partial = true }
+        if e.delivery != .Normalized { continue }
+        if e.fact is .EffectRequired | .ToolStart | .ModelRequest && outstanding(r, op) { return .Some(.UnknownOutcome) }
+        if e.fact is .Started | .Ack | .Submitted && !terminal_seen(r, op) { partial = true }
+        if e.fact == .Submitted && observed_authority(r, op) != .Usable { partial = true }
+        if e.fact == .CancelRequest && !has_fact(r, op, .CancelConfirmed) { partial = true }
+        if e.fact == .Cleanup { cleanup = true }
+        if e.fact is .Exit(_) | .Signal(_) { exit = true }
+        if e.fact is .Terminal(_) { terminal = true }
+    }
+    if partial || !cleanup || !exit || !terminal { return .Some(.Partial) }
+    .None
+}
+
+priv fn count_fact(r: Recording, fact: EngineFact) -> u64 {
+    let n: u64 = 0
+    for e in r.events {
+        if e.delivery == .Normalized && e.fact == fact { n += 1 }
+    }
+    n
+}
+
+@derive(Copy)
+priv struct FrameCounts {
+    observed: u64 = 0, normalized: u64 = 0, duplicate: u64 = 0, stale: u64 = 0,
+    bad: u64 = 0, unknown: u64 = 0, dropped: u64 = 0
+}
+
+priv fn frame_counts(r: Recording, shape: Shape) -> FrameCounts {
+    let s = FrameCounts {}
+    for e in r.events {
+        if e.capture.shape != shape { continue }
+        s.observed += 1
+        match e.delivery {
+            .Normalized if e.fact == .Unknown => { s.unknown += 1 },
+            .Normalized => { s.normalized += 1 },
+            .Stale => { s.stale += 1 },
+            .Duplicate => { s.duplicate += 1 },
+            .Dropped => { s.dropped += 1 },
+            .Bad | .Gap | .Conflict => { s.bad += 1 }
+        }
+    }
+    s
+}
+
+// A distinct operation per physical submission. Never replace a broker
+// observation with a generic engine interruption, local readiness or a plan.
+priv fn observed_authority(r: Recording, op: u64) -> Authority {
+    let answer = Authority.Unresolved
+    let refused = false
+    let submitted = false
+    for e in r.events {
+        if e.capture.operation != op || e.delivery is .Duplicate | .Stale { continue }
+        if e.delivery == .Conflict { return .Unresolved }
+        if e.delivery != .Normalized { continue }
+        if e.fact == .Submitted {
+            if submitted { return .Unresolved }
+            submitted = true
+        }
+        if e.fact == .Refusal { refused = true }
+        if e.fact is .Response(a) {
+            if answer != .Unresolved && answer != a { return .Unresolved }
+            answer = a
+        }
+    }
+    if (refused && answer == .Usable) || (answer != .Usable && has_fact(r, op, .Terminal(.Complete))) { return .Unresolved }
+    answer
+}
+
+// Keep the native claim even when the independent chain is incomplete.
+priv fn recovery(r: Recording, op: u64) -> Recovery {
+    let result = Recovery.Unverified
+    let fresh = false
+    let claim = false
+    let copy: Option<Checkpoint> = .None
+    for e in r.events {
+        let c = e.capture
+        if c.operation != op || e.delivery is .Duplicate | .Stale { continue }
+        if e.delivery != .Normalized { return .Unverified }
+        match e.fact {
+            .Created => { fresh = c.source == .Observer && !c.synthesized },
+            .ResumeClaim => { claim = !c.synthesized && c.source == .Engine },
+            .CopyVerified if !claim && copy.is_none() => { copy = c.checkpoint.clone() },
+            .PositionRead if claim && copy == c.checkpoint && result == .Unverified => { result = .Restored },
+            .Continued if result == .Unverified && !fresh => { result = .Live },
+            .Reconstructed if fresh && result == .Unverified => { result = .Reconstructed },
+            .CopyVerified | .PositionRead | .Continued | .Reconstructed => { return .Unverified },
+            _ => {}
+        }
+    }
+    result
+}
