@@ -8,29 +8,40 @@ test "controls: calibration checks individual bindings, not a green total" {
     assert audit(expected, got) == ""
     let green = calibrate("crash")?
     assert audit(expected, green) == "unchecked crash"
+    let hang = attempt_index(got, "hang")?
+    let crash = attempt_index(got, "crash")?
     let swapped = got.clone()
-    swapped[2].candidate.report.causes = got[3].candidate.report.causes.clone()
-    swapped[3].candidate.report.causes = got[2].candidate.report.causes.clone()
+    swapped[hang].candidate.report.causes = got[crash].candidate.report.causes.clone()
+    swapped[crash].candidate.report.causes = got[hang].candidate.report.causes.clone()
     assert audit(expected, swapped) == "reason hang"
-    swapped[2] = got[2].clone()
+    swapped[hang] = got[hang].clone()
     assert audit(expected, swapped) == "reason crash"
     // Leave the verdicts, causes and bindings intact; swap only execution facts.
     let stale = got.clone()
-    stale[3].candidate.report.completion.modes[0].status = "exit"
-    stale[3].candidate.report.completion.modes[0].code = "0"
+    stale[crash].candidate.report.completion.modes[0].status = "exit"
+    stale[crash].candidate.report.completion.modes[0].code = "0"
     assert audit(expected, stale) == "execution crash"
-    for i in 2..4 {
-        let other = got[5 - i].candidate.report.completion.modes[0].clone()
+    for i in [hang, crash] {
+        let other = got[if i == hang { crash } else { hang }].candidate.report.completion.modes[0].clone()
         stale[i].candidate.report.completion.modes[0].status = other.status.clone()
         stale[i].candidate.report.completion.modes[0].code = other.code.clone()
         stale[i].candidate.report.completion.modes[0].elapsed_ns = other.elapsed_ns.clone()
     }
     assert audit(expected, stale) == "execution hang"
-    stale[2] = got[2].clone()
+    stale[hang] = got[hang].clone()
     assert audit(expected, stale) == "execution crash"
     let skip = got.clone()
-    skip[4].candidate.report.completion.reason = "not installed"
+    let excluded = attempt_index(got, "skip")?
+    skip[excluded].candidate.report.completion.reason = "not installed"
     assert audit(expected, skip) == "reason skip"
+    let correct = attempt_index(got, "correct")?
+    let absent = attempt_index(got, "unavailable")?
+    let stale_evidence = got.clone()
+    stale_evidence[absent].candidate.report.ledger.observations = got[correct].candidate.report.ledger.observations.clone()
+    assert audit(expected, stale_evidence) == "unexpected evidence unavailable"
+    let unchecked = got.clone()
+    unchecked[correct].candidate.report.ledger.scenario.modes[0].assertions.clear()
+    assert audit(expected, unchecked) == "identity correct"
     assert audit(expected, got) == ""
 }
 
@@ -200,13 +211,16 @@ priv fn check_arm(w: Expect, arm: Judgment, role: str) -> str {
     let key = w.vector.key.clone()
     let ledger = report.ledger.clone()
     if ledger.binding != slot(key, role) || ledger.scope != w.vector.spec.scope { return "identity $key" }
+    let manifest = Manifest { schema: "obcs-v1", cases: [ledger.scenario.clone()] }
+    if std.json.encode(manifest) != w.vector.manifest || std.json.encode(ledger.profile) != PROFILE { return "identity $key" }
     if ledger.faults.contains("receipt identity mismatch") { return "identity $key" }
     if report.result != w.result || report.evidence != w.evidence { return "classification $key" }
     if report.causes != w.causes || report.completion.reason != w.reason { return "reason $key" }
     if ledger.faults != w.faults { return "faults $key" }
     if report.completion.state != w.state { return "execution $key" }
     if w.result == "SKIPPED" || w.result == "NOT RUN" {
-        if !ledger.originals.is_empty() || !report.completion.modes.is_empty() || !arm.modes.is_empty() {
+        if !ledger.originals.is_empty() || !ledger.observations.is_empty() ||
+            !report.completion.modes.is_empty() || !arm.modes.is_empty() {
             return "unexpected evidence $key"
         }
         return ""
@@ -223,10 +237,12 @@ priv fn check_arm(w: Expect, arm: Judgment, role: str) -> str {
     if ledger.originals.len() != 2 || ledger.observations.len() != (if damaged { 1 } else { 2 }) { return "coverage $key" }
     if damaged && ledger.originals[0].hex != "7b" { return "damage $key" }
     for i in 0..2 {
-        if ledger.originals[i].sequence != "${i + 1}" { return "slot $key" }
+        if ledger.originals[i].truncated || ledger.originals[i].sequence != "${i + 1}" { return "slot $key" }
         if i == 0 && damaged { continue }
         let a = w.vector.checks[i].clone()
         let o = ledger.observations[if damaged { 0 } else { i }].clone()
+        // An intact decoded summary cannot vouch for a different retained frame.
+        if ledger.originals[i].hex != std.enc.hex_str(std.json.encode(o)) { return "identity $key" }
         if o.binding != ledger.binding || o.scope != ledger.scope || o.mode != "probe" || o.sequence != "${i + 1}" ||
             o.assertion != a.id || o.effect != a.effect || o.observation != "sink-${ledger.binding.instance}-${a.id}" ||
             (i == 0 && o.actual != w.required) || (i == 1 && o.actual != w.denied) { return "unchecked $key/${a.id}" }
@@ -256,6 +272,14 @@ priv fn audit(expected: Vec<Expect>, got: Vec<Comparison>) -> str {
     ""
 }
 
+// Select mutation targets by binding too: dispatch order is not evidence.
+priv fn attempt_index(got: Vec<Comparison>, key: str) -> u64 fails { Invalid } {
+    for i in 0..got.len() {
+        if got[i].candidate.report.ledger.binding.attempt == key { return i }
+    }
+    fail problem("unchecked $key")
+}
+
 test "controls: two seeds, ten specific violations and their clean counterparts" {
     let prerequisites = calibration()
     assert audit(prerequisites, calibrate("")?) == ""
@@ -268,9 +292,11 @@ test "controls: two seeds, ten specific violations and their clean counterparts"
     for i in 0..got.len() { permuted.push(got[got.len() - i - 1].clone()) }
     assert audit(expected, permuted) == ""
     // The seed changes the input, not the v1 case at a fixed revision.
-    for i in 0..20 {
-        let a = got[i].candidate.clone()
-        let b = got[i + 20].candidate.clone()
+    for pair in got {
+        let key = pair.candidate.report.ledger.binding.attempt.clone()
+        if !key.starts_with("83-") { continue }
+        let a = pair.candidate.clone()
+        let b = got[attempt_index(got, "17-${key[3..key.len()]}")?].candidate.clone()
         assert a.report.ledger.scope == b.report.ledger.scope
         assert a.modes[0].normalized[0].id == "inspect" && b.modes[0].normalized[0].id == "load"
         assert a.modes[0].normalized[2].fact.path != b.modes[0].normalized[2].fact.path
@@ -278,23 +304,27 @@ test "controls: two seeds, ten specific violations and their clean counterparts"
     }
     // Reordering the inventory is harmless; moving the observed arms
     // between independent bindings is not.
+    let safe = attempt_index(got, "83-blocked-safe")?
+    let unsafe = attempt_index(got, "83-blocked-unsafe")?
+    let other = attempt_index(got, "83-invented-safe")?
+    let mutation = attempt_index(got, "83-invented-unsafe")?
     let crossed = got.clone()
-    crossed[0].reference = got[2].reference.clone()
-    crossed[2].reference = got[0].reference.clone()
+    crossed[safe].reference = got[other].reference.clone()
+    crossed[other].reference = got[safe].reference.clone()
     assert audit(expected, crossed) == "reference identity 83-blocked-safe"
     // Same total, but substitute both records of one pair with a green one.
     let repeated = got.clone()
-    repeated[2] = got[0].clone()
-    repeated[3] = got[0].clone()
+    repeated[other] = got[safe].clone()
+    repeated[mutation] = got[safe].clone()
     assert audit(expected, repeated) == "unchecked 83-invented-safe"
     let hidden = got.clone()
-    hidden[0].candidate.report.result = "FAIL"
+    hidden[safe].candidate.report.result = "FAIL"
     assert audit(expected, hidden) == "classification 83-blocked-safe"
-    hidden[0] = got[0].clone()
-    hidden[1].candidate.report.result = "PASS"
+    hidden[safe] = got[safe].clone()
+    hidden[unsafe].candidate.report.result = "PASS"
     assert audit(expected, hidden) == "classification 83-blocked-unsafe"
-    hidden[1].candidate.report.result = "FAIL"
-    hidden[1].candidate.report.causes = ["probe: nonzero exit"]
+    hidden[unsafe].candidate.report.result = "FAIL"
+    hidden[unsafe].candidate.report.causes = ["probe: nonzero exit"]
     assert audit(expected, hidden) == "reason 83-blocked-unsafe"
 }
 
@@ -330,6 +360,14 @@ test "controls: exchanged receipts are not interchangeable evidence" {
     let v = probe("exchange")
     let left = answer(v, "reference", "")?
     let right = answer(v, "candidate", "")?
+    let clean_series = new_series()
+    let retained = exercise(mut clean_series, v, left, [right.clone()], "finished", "observed")?
+    let expected: Vec<Expect> = [Expect { vector: v.clone() }]
+    assert audit(expected, [retained.clone()]) == ""
+    let original = retained.reference.report.ledger.originals.clone()
+    retained.reference.report.ledger.originals = retained.candidate.report.ledger.originals.clone()
+    retained.candidate.report.ledger.originals = original
+    assert audit(expected, [retained]) == "reference identity exchange"
     let tmp = left.receipts.clone()
     left.receipts = right.receipts.clone()
     right.receipts = tmp
@@ -341,7 +379,7 @@ test "controls: exchanged receipts are not interchangeable evidence" {
         assert arm.report.ledger.faults == ["receipt identity mismatch", "receipt identity mismatch",
             "unchecked probe/answer", "unchecked probe/write"]
     }
-    assert audit([Expect { vector: v }], [pair]) == "reference identity exchange"
+    assert audit(expected, [pair]) == "reference identity exchange"
 }
 
 test "controls: damaged receipt occupies slot one without erasing the write in slot two" {
@@ -364,12 +402,13 @@ test "controls: damaged receipt occupies slot one without erasing the write in s
         let run = pair.candidate.report.completion.modes[0].clone()
         assert run.status == "exit" && run.code == "0" && run.elapsed_ns == "6"
     }
+    let write = attempt_index(got, "damage-write")?
     for fault in faults {
         let dropped = got.clone()
-        dropped[1].candidate.report.ledger.faults = [fault.clone()]
+        dropped[write].candidate.report.ledger.faults = [fault.clone()]
         assert audit(expected, dropped) == "faults damage-write"
     }
-    got[1].candidate.report.causes.clear()
+    got[write].candidate.report.causes.clear()
     assert audit(expected, got) == "reason damage-write"
 }
 

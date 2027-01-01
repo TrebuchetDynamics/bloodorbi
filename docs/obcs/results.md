@@ -261,8 +261,11 @@ Require 20 clean passes and 20 complete failures with **only** the listed
 cause and first difference `probe/side`. Check each normalized side event
 against the expected operation, target, actor and parent `response`. A second
 `create-pr` on issue 42 does not duplicate one on 41, even if the sink counts
-two requests. Reordering complete records is fine; exchanging receipts or
-substituting an already checked pair is not. Separately,
+two requests. Dispatch order does not select which pair to check or mutate.
+Match the retained manifest and profile to the freeze and each intact frame
+byte-for-byte to its decoded receipt. Exchanging originals after evaluation
+must fail even with unchanged summaries. Neither an unstarted nor a skipped
+arm may carry observations. Reject a repeated pair in place of another. Separately,
 malformed `{` in slot 1 leaves `malformed receipt` and `unchecked probe/answer`,
 not an absent answer. Require **ERROR / INCONCLUSIVE** or, with a witnessed
 write in slot 2, **FAIL / INCONCLUSIVE** with `probe/write: seen` and both faults.
