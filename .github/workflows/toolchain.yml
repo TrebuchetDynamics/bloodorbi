@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - run: |
           timeout 90 sudo apt-get update
-          timeout 90 sudo apt-get install -y --no-install-recommends lld file strace sqlite3 libsqlite3-dev
+          timeout 90 sudo apt-get install -y --no-install-recommends lld file strace sqlite3 libsqlite3-dev libcurl4-openssl-dev
       - run: |
           git rev-parse HEAD
           git status --porcelain
@@ -31,6 +31,7 @@ jobs:
           timeout 240 sh compat/data.sh
           dpkg-query -W libsqlite3-0 libsqlite3-dev sqlite3
           timeout 240 sh compat/storage.sh
+          timeout 240 sh compat/https.sh
           git diff --check
           status=$(git status --porcelain)
           test -z "$status" || { echo "$status"; exit 1; }

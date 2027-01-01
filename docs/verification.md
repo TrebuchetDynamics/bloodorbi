@@ -101,6 +101,12 @@ check the exact-tree receipts and run the offline refusal controls. Without an
 independently verified outer guard, stop before launching even a test child.
 The measured profile is **no-go** for fixture runs and child supervision.
 
+For the [GitHub HTTPS decision](decisions/github-https.md), run
+`timeout 240 sh compat/https.sh` after bootstrap with libcurl development
+files installed. This Ubuntu PR check tests offline response handling and
+library options only. Expect `HTTPS BLOCKED` even on exit 0. Do not start a
+loopback fixture without independent authorization and containment.
+
 ## What `scripts/verify` runs
 
 The standalone [package](../bloodorbi/package.blood) lives below the root
