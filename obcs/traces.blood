@@ -26,7 +26,9 @@ priv struct Tape { scope: Scope, binding: Binding, mode: str, handle: str, event
 
 priv struct Sample { run: ModeRun, register: Register, raw: str, receipts: Vec<str> }
 priv struct Series { runner: Runner, used: Set<str> }
-priv struct TraceArm { ledger: Ledger, end: Completion, samples: Vec<Sample>, rejected: Vec<u64> }
+priv struct TraceArm {
+    ledger: Ledger, end: Completion, samples: Vec<Sample>, rejected: Vec<u64>, source: Map<str, u64>
+}
 priv struct ModeDiff { mode: str, normalized: Vec<Step>, invalid: Vec<str>, changed: Vec<str>, first: Vec<str> }
 priv struct Judgment { report: AttemptReport, modes: Vec<ModeDiff> }
 priv struct Comparison { reference: Judgment, candidate: Judgment, compared: bool, delta: Vec<str>, first: Vec<str> }
@@ -41,6 +43,7 @@ priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding,
     let end = Completion { state: state.clone(), reason: reason.clone(), modes: [] }
     let originals = Vec.new<Sample>()
     let rejected = Vec.new<u64>()
+    let source = Map.new<str, u64>()
     for s in samples {
         let repeated = false
         for old in originals {
@@ -69,14 +72,18 @@ priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding,
             if !series.used.insert(l.observations[before].observation.clone()) {
                 if (try l.observations.pop()) is .Err(_) { fail problem("observation slot") }
                 l.faults.push("stale observation")
-            } else if l.observations[before].mode != s.run.mode {
+                continue
+            }
+            // The original sequence survives filtering (including disjoint).
+            source.insert(l.observations[before].sequence.clone(), originals.len() - 1)
+            if l.observations[before].mode != s.run.mode {
                 // observe validated the frame's own slot. A conflicting
                 // completion neither revokes it nor lends it another mode.
                 l.faults.push("receipt mode mismatch")
             }
         }
     }
-    TraceArm { ledger: l, end, samples: originals, rejected }
+    TraceArm { ledger: l, end, samples: originals, rejected, source }
 }
 
 priv fn position(steps: Vec<Step>, id: str) -> u64 {
@@ -174,15 +181,19 @@ priv fn mapped(r: Register, field: str, raw: str) -> str {
     ""
 }
 
+// Root substitution cannot repair an invalid prefix or segment.
+priv fn valid_path(parts: Vec<str>) -> bool {
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "tmp" { return false }
+    for i in 2..parts.len() { if !token(parts[i]) { return false } }
+    true
+}
+
 priv fn normalized_path(r: Register, path: str) -> str {
     let parts = path.split("/")
-    if parts.len() < 4 || parts[0] != "" || parts[1] != "tmp" { return "" }
+    if !valid_path(parts) { return "" }
     let result = mapped(r, "root", "/tmp/${parts[2]}")
     if result.is_empty() { return "" }
-    for i in 3..parts.len() {
-        if !token(parts[i]) { return "" }
-        result.push("/${parts[i]}")
-    }
+    for i in 3..parts.len() { result.push("/${parts[i]}") }
     result
 }
 
@@ -297,6 +308,7 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
     let modes = Vec.new<ModeDiff>()
     let violations = Vec.new<str>()
     let rejected = arm.rejected.clone()
+    let covered = Set.new<str>()
     let contract = l.binding.arm == role && valid_spec(spec, l)
     if !contract { l.faults.push("invalid trace contract or arm") }
     // Coverage depends on the tape itself, even if comparison is unavailable.
@@ -317,20 +329,28 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
             l.faults.push("$id: $field")
             continue
         } }
-        if !contract { continue }
-        // Check the independent assertion frames against the raw actions.
-        // An omitted observation stays unchecked under #34; don't invent it.
+        // A second completion for this mode cannot corroborate this frame.
         let witnessed = Vec.new<Receipt>()
         for o in l.observations {
-            if o.mode != id { continue }
+            if o.mode != id || arm.source.lookup(o.sequence) != .Some(i) { continue }
             let .Some(a) = assertion_at(l.scenario, id, o.assertion) else { continue }
-            if outcome(events, a) != o.actual { l.faults.push("$id/${o.assertion}: inconsistent observation") }
-            else if violates(a, o.actual) { witnessed.push(o.clone()) }
+            if outcome(events, a) != o.actual {
+                l.faults.push("$id/${o.assertion}: inconsistent observation")
+                continue
+            }
+            let _ = covered.insert(o.sequence.clone())
+            if violates(a, o.actual) { witnessed.push(o.clone()) }
         }
+        if !contract { continue }
         let normalized = valid_register(s.register)
         let invalid = Vec.new<str>()
         if normalized { normalize(s.register, mut events, mut invalid) }
-        else { l.faults.push("$id: invalid allocation register") }
+        else {
+            l.faults.push("$id: invalid allocation register")
+            for event in events {
+                if !valid_path(event.fact.path.split("/")) { invalid.push(event.id.clone()) }
+            }
+        }
         let changed = differences(spec.steps, events, [], invalid, normalized)
         let charged = Set.new<str>()
         for key in changed {
@@ -353,7 +373,7 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
         let first = frontier(spec, spec.steps, events, changed)
         modes.push(ModeDiff { mode: id, normalized: events, invalid, changed, first })
     }
-    Judgment { report: conclude_with(l, arm.end, violations, rejected), modes }
+    Judgment { report: conclude_with(l, arm.end, violations, rejected, .Some(covered)), modes }
 }
 
 priv fn comparable(j: Judgment) -> bool {

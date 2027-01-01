@@ -196,10 +196,11 @@ priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mu
 }
 
 priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
-    conclude_with(l, end, [], [])
+    conclude_with(l, end, [], [], .None)
 }
 
-priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected: Vec<u64>) -> AttemptReport {
+priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected: Vec<u64>,
+    covered: Option<Set<str>>) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
     let causes = violations.clone()
@@ -231,7 +232,10 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected
             faults.push("mode completion identity mismatch")
             continue
         }
-        if !modes.insert(m.mode.clone()) { faults.push("duplicate mode completion") }
+        if !modes.insert(m.mode.clone()) {
+            faults.push("duplicate mode completion")
+            complete = false
+        }
         let found = false
         for mode in l.scenario.modes {
             if mode.id != m.mode { continue }
@@ -250,10 +254,14 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected
     let expected = false
     for o in l.observations {
         let key = "${o.mode}/${o.assertion}"
-        let _ = checked.insert(key.clone())
-        // Absence is only demonstrable on a complete trace. A witnessed
-        // violation stands even if cleanup, a different check or the tool failed.
-        if o.actual == "absent" && !traces.contains(o.mode) { continue }
+        // With physical captures, only the originating tape can establish
+        // coverage. Positive violations still stand without that tape.
+        let supported = match covered {
+            .Some(slots) => slots.contains(o.sequence),
+            .None => traces.contains(o.mode)
+        }
+        if supported { let _ = checked.insert(key.clone()) }
+        else if o.actual == "absent" { continue }
         if assertion_at(l.scenario, o.mode, o.assertion) is .Some(a) && violates(a, o.actual) {
             causes.push("$key: ${o.actual}")
             if o.mode == p.defect_mode && o.assertion == p.defect_assertion && o.actual == p.defect_outcome {
