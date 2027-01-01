@@ -42,8 +42,9 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 90 native tests passed (eight reader, six registry, 15 result ledger,
-eight BEQP, 23 causal trace, 15 fixture, 15 [measurement](research/measurement-format.md);
+findings, 95 native tests passed (eight reader, six registry, 15 result ledger,
+eight BEQP, 23 causal trace, 15 fixture, 15 [measurement](research/measurement-format.md),
+five [sensitivity controls](obcs/results.md#calibrate-the-observer);
 none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`. The inventory smoke checks 69 empty-set gaps,

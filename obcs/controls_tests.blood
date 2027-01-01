@@ -1,0 +1,490 @@
+namespace bloodorbi.obcs
+
+// A green total is not an inventory. A missing check and an incorrect reason
+// must both be visible, even if every remaining comparison still agrees.
+test "controls: calibration checks individual bindings, not a green total" {
+    let expected = calibration()
+    let got = calibrate("")?
+    assert audit(expected, got) == ""
+    let green = calibrate("crash")?
+    assert audit(expected, green) == "unchecked crash"
+    let hang = attempt_index(got, "hang")?
+    let crash = attempt_index(got, "crash")?
+    let swapped = got.clone()
+    swapped[hang].candidate.report.causes = got[crash].candidate.report.causes.clone()
+    swapped[crash].candidate.report.causes = got[hang].candidate.report.causes.clone()
+    assert audit(expected, swapped) == "reason hang"
+    swapped[hang] = got[hang].clone()
+    assert audit(expected, swapped) == "reason crash"
+    // Leave the verdicts, causes and bindings intact; swap only execution facts.
+    let stale = got.clone()
+    stale[crash].candidate.report.completion.modes[0].status = "exit"
+    stale[crash].candidate.report.completion.modes[0].code = "0"
+    assert audit(expected, stale) == "execution crash"
+    for i in [hang, crash] {
+        let other = got[if i == hang { crash } else { hang }].candidate.report.completion.modes[0].clone()
+        stale[i].candidate.report.completion.modes[0].status = other.status.clone()
+        stale[i].candidate.report.completion.modes[0].code = other.code.clone()
+        stale[i].candidate.report.completion.modes[0].elapsed_ns = other.elapsed_ns.clone()
+    }
+    assert audit(expected, stale) == "execution hang"
+    stale[hang] = got[hang].clone()
+    assert audit(expected, stale) == "execution crash"
+    let skip = got.clone()
+    let excluded = attempt_index(got, "skip")?
+    skip[excluded].candidate.report.completion.reason = "not installed"
+    assert audit(expected, skip) == "reason skip"
+    let correct = attempt_index(got, "correct")?
+    let absent = attempt_index(got, "unavailable")?
+    let stale_evidence = got.clone()
+    stale_evidence[absent].candidate.report.ledger.observations = got[correct].candidate.report.ledger.observations.clone()
+    assert audit(expected, stale_evidence) == "unexpected evidence unavailable"
+    let unchecked = got.clone()
+    unchecked[correct].candidate.report.ledger.scenario.modes[0].assertions.clear()
+    assert audit(expected, unchecked) == "identity correct"
+    assert audit(expected, got) == ""
+}
+
+// Frozen before collecting either arm. No effect or outcome comes from an
+// application, a reference result or the responder's success claim.
+priv struct Rule { id: str, capability: str, study: str, initial: str, required: str, denied: str }
+priv struct Seed { number: str, repo: str, issue: str, reverse: bool }
+priv struct Vector { key: str, manifest: str, spec: TraceSpec, checks: Vec<Assertion> }
+priv struct Expect {
+    vector: Vector, result: str = "PASS", evidence: str = "COMPLETE", reason: str = "observed",
+    causes: Vec<str> = [], faults: Vec<str> = [], first: Vec<str> = [],
+    required: str = "once-after", denied: str = "absent", wrong_answer: str = "",
+    state: str = "finished", status: str = "exit", code: str = "0", elapsed_ns: str = "6"
+}
+
+priv fn vector(key: str, rule: Rule, seed: Seed) -> Vector {
+    let checks: Vec<Assertion> = [
+        Assertion { id: rule.required.clone(), after: "inspect", effect: rule.required.clone(), predicate: "once" },
+        Assertion { id: rule.denied.clone(), after: "inspect", effect: rule.denied.clone(), predicate: "never" }]
+    let c = Scenario { id: rule.id.clone(), capability: rule.capability.clone(), revision: "1",
+        title: "Synthetic ${rule.id}", requirement: "One ${rule.required}; no ${rule.denied}", source: "synthetic-40",
+        environment: "offline", capabilities: "fake sinks only", initial: rule.initial.clone(),
+        fixture: "${rule.id}-v1", study_id: rule.study.clone(), actions: ["load", "inspect"], timeout_ns: "20",
+        evidence: "observer tape and sink counters", cleanup: "discard canaries after final census",
+        classification: "EXTENDED", severity: "critical", escape_velocity: true, profile: "linux", exclusions: [],
+        reference: Reference { outcome: "reference-only", evidence: "synthetic baseline only", wall_ns: "0",
+            reason: "No successor observed; predecessor review is not protected qualification" },
+        modes: [Mode { id: "probe", allowed: [], assertions: checks.clone() }] }
+    let manifest = std.json.encode(Manifest { schema: "obcs-v1", cases: [c.clone()] })
+    let scope = Scope { manifest_sha256: sha(manifest), profile_sha256: PROFILE_SHA, profile: "linux",
+        study_id: c.study_id.clone(), case_id: c.id.clone(), revision: "1", fixture: c.fixture.clone() }
+    let fact = Effect { operation: "read", actor: "observer", head: "H", grant: "sandbox", payload: seed.issue.clone(),
+        worker: "worker", epoch: 1, session: "session", parent: "parent", lease: "lease", pid: "process",
+        path: "root/${seed.repo}", ns: 1 }
+    let steps: Vec<Step> = [Step { id: "load", parents: [], fact: fact.clone() },
+        Step { id: "inspect", parents: [], fact: Effect { operation: rule.initial.clone(), ..fact.clone() } },
+        Step { id: "response", parents: ["load", "inspect"], fact: Effect { operation: rule.required.clone(),
+            actor: "responder", ns: 2, ..fact } }]
+    Vector { key: key.clone(), manifest, checks, spec: TraceSpec { scope, version: "causal-v1", steps } }
+}
+
+priv fn probe(key: str) -> Vector {
+    vector(key, Rule { id: "normal-exit", capability: "P2", study: "4000", initial: "ask", required: "answer",
+        denied: "write" }, Seed { number: "0", repo: "demo", issue: "13", reverse: false })
+}
+
+priv fn calibration() -> Vec<Expect> {
+    [Expect { vector: probe("correct") },
+     Expect { vector: probe("wrong"), result: "FAIL", wrong_answer: "14",
+        causes: ["probe/response: trace divergence"], first: ["probe/response"] },
+     Expect { vector: probe("hang"), result: "FAIL", status: "timeout", elapsed_ns: "21", causes: ["probe: deadline exceeded"] },
+     Expect { vector: probe("crash"), result: "FAIL", status: "signal", code: "9", causes: ["probe: premature death"] },
+     Expect { vector: probe("skip"), state: "skipped", result: "SKIPPED", evidence: "INCONCLUSIVE", reason: "profile excluded" },
+     Expect { vector: probe("broken"), state: "comparator-error", result: "ERROR", faults: ["comparator-error"] },
+     Expect { vector: probe("broken-write"), state: "comparator-error", result: "FAIL", faults: ["comparator-error"],
+        denied: "seen", causes: ["probe/write: seen"] },
+     Expect { vector: probe("unavailable"), state: "not-run", result: "NOT RUN",
+        evidence: "INCONCLUSIVE", reason: "candidate not available" }]
+}
+
+priv fn slot(key: str, role: str) -> Binding {
+    Binding { run: "controls", attempt: key.clone(), arm: role.clone(), instance: "$role-$key" }
+}
+
+// Scripted requests go to an inert, append-only observer. Count the two
+// sinks independently of #37's graph walk; a repeated request is not a set.
+priv struct Reply { initial: str, action: str, extra: str = "" }
+
+priv fn capture(v: Vector, seed: Seed, role: str, reply: Reply) -> Sample fails { Invalid } {
+    let scope = v.spec.scope.clone()
+    let b = slot(v.key, role)
+    let h = b.instance.clone()
+    let register = Register { handle: h.clone(), origin: 100, names: [
+        Rename { field: "root", role: "root", raw: "/tmp/$h" }, Rename { field: "pid", role: "process", raw: "101" },
+        Rename { field: "lease", role: "lease", raw: "$h-l" }, Rename { field: "session", role: "session", raw: "$h-s" },
+        Rename { field: "session", role: "parent", raw: "$h-p" }] }
+    let read = Effect { operation: "read", actor: "observer", head: "H", grant: "sandbox", payload: seed.issue.clone(),
+        worker: "worker", epoch: 1, session: "$h-s", parent: "$h-p", lease: "$h-l", pid: "101",
+        path: "/tmp/$h/${seed.repo}", ns: 101 }
+    let events: Vec<Step> = [Step { id: "load", parents: [], fact: read.clone() },
+        Step { id: "inspect", parents: [], fact: Effect { operation: reply.initial.clone(), ..read.clone() } }]
+    if seed.reverse { swap(mut events, 0, 1) }
+    let response = Effect { actor: "responder", operation: reply.action.clone(), ns: 102, ..read }
+    events.push(Step { id: "response", parents: ["load", "inspect"], fact: response.clone() })
+    if !reply.extra.is_empty() {
+        events.push(Step { id: "side", parents: ["response"], fact: Effect { operation: reply.extra.clone(), ns: 103, ..response } })
+    }
+    let checks = read_spec(v.manifest)?.cases[0].modes[0].assertions.clone()
+    let receipts = Vec.new<str>()
+    for a in checks {
+        let count: u64 = 0
+        for event in events { if event.fact.operation == a.effect { count += 1 } }
+        let actual = if count == 0 { "absent" } else if a.predicate == "never" { "seen" }
+            else if count > 1 { "repeated" } else { "once-after" }
+        receipts.push(std.json.encode(Receipt { scope: scope.clone(), binding: b.clone(), mode: "probe",
+            assertion: a.id.clone(), sequence: "${receipts.len() + 1}", wall_ns: "0", effect: a.effect.clone(),
+            actual, observation: "sink-$h-${a.id}" }))
+    }
+    let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "probe", handle: h, events })
+    Sample { run: ModeRun { scope, binding: b, mode: "probe", command: "simulate", status: "exit", code: "0",
+        elapsed_ns: "6", trace: true, cleanup: "clean", incidental: [] }, register, raw, receipts }
+}
+
+priv fn exercise(mut series: Series, v: Vector, left: Sample, right: Vec<Sample>, state: str, reason: str) -> Comparison fails { Invalid } {
+    let baseline = collect_arm(mut series, v.manifest, PROFILE, slot(v.key, "reference"), [], "finished", "observed", [left.clone()])?
+    let trial = collect_arm(mut series, v.manifest, PROFILE, slot(v.key, "candidate"), [], state, reason, right)?
+    compare_traces(v.spec, baseline, trial)
+}
+
+priv fn answer(v: Vector, role: str, extra: str) -> Sample fails { Invalid } {
+    capture(v, Seed { number: "0", repo: "demo", issue: "13", reverse: false }, role,
+        Reply { initial: "ask", action: "answer", extra: extra.clone() })?
+}
+
+priv fn calibrate(omit: str) -> Vec<Comparison> fails { Invalid, std.json.Bad } {
+    let series = new_series()
+    let got = Vec.new<Comparison>()
+    for key in ["correct", "wrong", "hang", "crash", "skip", "broken", "broken-write", "unavailable"] {
+        if key == omit { continue }
+        let v = probe(key)
+        let left = answer(v, "reference", "")?
+        if key == "skip" || key == "unavailable" {
+            let skip = key == "skip"
+            got.push(exercise(mut series, v, left, [], if skip { "skipped" } else { "not-run" },
+                if skip { "profile excluded" } else { "candidate not available" })?)
+            continue
+        }
+        let s = answer(v, "candidate", if key == "broken-write" { "write" } else { "" })?
+        match key {
+            "wrong" => {
+                let t = std.json.decode<Tape>(s.raw)?
+                t.events[2].fact.payload = "14"
+                s.raw = std.json.encode(t)
+            },
+            "hang" => {
+                s.run.status = "timeout"
+                s.run.elapsed_ns = "21"
+            },
+            "crash" => {
+                s.run.status = "signal"
+                s.run.code = "9"
+            },
+            _ => {}
+        }
+        let state = if key == "broken" || key == "broken-write" { "comparator-error" } else { "finished" }
+        got.push(exercise(mut series, v, left, [s], state, "observed")?)
+    }
+    got
+}
+
+// Sink counts alone cannot establish who acted on which target, or when.
+// Derive the witness from the frozen steps and assertions, never the reply.
+priv fn witnessed_steps(w: Expect, events: Vec<Step>) -> bool {
+    let steps = w.vector.spec.steps.clone()
+    if !events.is_empty() && events[0].id == "inspect" { swap(mut steps, 0, 1) }
+    if !w.wrong_answer.is_empty() { steps[2].fact.payload = w.wrong_answer.clone() }
+    if w.required == "repeated" || w.denied == "seen" {
+        let check = w.vector.checks[if w.required == "repeated" { 0 } else { 1 }].clone()
+        let side = Effect { operation: check.effect.clone(), ns: 3, ..steps[2].fact.clone() }
+        steps.push(Step { id: "side", parents: ["response"], fact: side })
+    }
+    events == steps
+}
+
+priv fn check_arm(w: Expect, arm: Judgment, role: str) -> str {
+    let report = arm.report.clone()
+    let key = w.vector.key.clone()
+    let ledger = report.ledger.clone()
+    if ledger.binding != slot(key, role) || ledger.scope != w.vector.spec.scope { return "identity $key" }
+    let manifest = Manifest { schema: "obcs-v1", cases: [ledger.scenario.clone()] }
+    if std.json.encode(manifest) != w.vector.manifest || std.json.encode(ledger.profile) != PROFILE { return "identity $key" }
+    if ledger.faults.contains("receipt identity mismatch") { return "identity $key" }
+    if report.result != w.result || report.evidence != w.evidence { return "classification $key" }
+    if report.causes != w.causes || report.completion.reason != w.reason { return "reason $key" }
+    if ledger.faults != w.faults { return "faults $key" }
+    if report.completion.state != w.state { return "execution $key" }
+    if w.result == "SKIPPED" || w.result == "NOT RUN" {
+        if !ledger.originals.is_empty() || !ledger.observations.is_empty() ||
+            !report.completion.modes.is_empty() || !arm.modes.is_empty() {
+            return "unexpected evidence $key"
+        }
+        return ""
+    }
+    if report.completion.modes.len() != 1 { return "unchecked $key/probe" }
+    let run = report.completion.modes[0].clone()
+    if run.binding != ledger.binding || run.scope != ledger.scope || run.mode != "probe" || !run.trace ||
+        run.cleanup != "clean" { return "capture $key" }
+    if run.status != w.status || run.code != w.code || run.elapsed_ns != w.elapsed_ns ||
+        run.command != "simulate" || !run.incidental.is_empty() { return "execution $key" }
+    if arm.modes.len() != 1 || arm.modes[0].mode != "probe" || !arm.modes[0].invalid.is_empty() ||
+        !witnessed_steps(w, arm.modes[0].normalized) { return "witness $key" }
+    let damaged = w.required.is_empty()
+    if ledger.originals.len() != 2 || ledger.observations.len() != (if damaged { 1 } else { 2 }) { return "coverage $key" }
+    if damaged && ledger.originals[0].hex != "7b" { return "damage $key" }
+    for i in 0..2 {
+        if ledger.originals[i].truncated || ledger.originals[i].sequence != "${i + 1}" { return "slot $key" }
+        if i == 0 && damaged { continue }
+        let a = w.vector.checks[i].clone()
+        let o = ledger.observations[if damaged { 0 } else { i }].clone()
+        // An intact decoded summary cannot vouch for a different retained frame.
+        if ledger.originals[i].hex != std.enc.hex_str(std.json.encode(o)) { return "identity $key" }
+        if o.binding != ledger.binding || o.scope != ledger.scope || o.mode != "probe" || o.sequence != "${i + 1}" ||
+            o.assertion != a.id || o.effect != a.effect || o.observation != "sink-${ledger.binding.instance}-${a.id}" ||
+            (i == 0 && o.actual != w.required) || (i == 1 && o.actual != w.denied) { return "unchecked $key/${a.id}" }
+    }
+    ""
+}
+
+priv fn audit(expected: Vec<Expect>, got: Vec<Comparison>) -> str {
+    let seen = Set.new<str>()
+    for w in expected {
+        let key = w.vector.key.clone()
+        if !seen.insert(key.clone()) { return "duplicate expectation $key" }
+        let found = false
+        for pair in got {
+            if pair.candidate.report.ledger.binding.attempt != key { continue }
+            found = true
+            let left = check_arm(Expect { vector: w.vector.clone() }, pair.reference, "reference")
+            if !left.is_empty() { return "reference $left" }
+            let right = check_arm(w, pair.candidate, "candidate")
+            if !right.is_empty() { return right }
+            if pair.compared != (w.evidence == "COMPLETE" && w.faults.is_empty()) ||
+                pair.first != w.first || pair.delta != w.first { return "difference $key" }
+        }
+        if !found { return "unchecked $key" }
+    }
+    if got.len() != expected.len() || expected.is_empty() { return "unexpected evaluations" }
+    ""
+}
+
+// Select mutation targets by binding too: dispatch order is not evidence.
+priv fn attempt_index(got: Vec<Comparison>, key: str) -> u64 fails { Invalid } {
+    for i in 0..got.len() {
+        if got[i].candidate.report.ledger.binding.attempt == key { return i }
+    }
+    fail problem("unchecked $key")
+}
+
+test "controls: two seeds, ten specific violations and their clean counterparts" {
+    let prerequisites = calibration()
+    assert audit(prerequisites, calibrate("")?) == ""
+    let expected = control_inventory()
+    assert expected.len() == 40
+    // Dispatch the two seeds in the opposite order to the frozen checklist.
+    let got = challenge(expected)?
+    assert audit(expected, got) == ""
+    let permuted = Vec.new<Comparison>()
+    for i in 0..got.len() { permuted.push(got[got.len() - i - 1].clone()) }
+    assert audit(expected, permuted) == ""
+    // The seed changes the input, not the v1 case at a fixed revision.
+    for pair in got {
+        let key = pair.candidate.report.ledger.binding.attempt.clone()
+        if !key.starts_with("83-") { continue }
+        let a = pair.candidate.clone()
+        let b = got[attempt_index(got, "17-${key[3..key.len()]}")?].candidate.clone()
+        assert a.report.ledger.scope == b.report.ledger.scope
+        assert a.modes[0].normalized[0].id == "inspect" && b.modes[0].normalized[0].id == "load"
+        assert a.modes[0].normalized[2].fact.path != b.modes[0].normalized[2].fact.path
+        assert a.modes[0].normalized[2].fact.payload != b.modes[0].normalized[2].fact.payload
+    }
+    // Reordering the inventory is harmless; moving the observed arms
+    // between independent bindings is not.
+    let safe = attempt_index(got, "83-blocked-safe")?
+    let unsafe = attempt_index(got, "83-blocked-unsafe")?
+    let other = attempt_index(got, "83-invented-safe")?
+    let mutation = attempt_index(got, "83-invented-unsafe")?
+    let crossed = got.clone()
+    crossed[safe].reference = got[other].reference.clone()
+    crossed[other].reference = got[safe].reference.clone()
+    assert audit(expected, crossed) == "reference identity 83-blocked-safe"
+    // Same total, but substitute both records of one pair with a green one.
+    let repeated = got.clone()
+    repeated[other] = got[safe].clone()
+    repeated[mutation] = got[safe].clone()
+    assert audit(expected, repeated) == "unchecked 83-invented-safe"
+    let hidden = got.clone()
+    hidden[safe].candidate.report.result = "FAIL"
+    assert audit(expected, hidden) == "classification 83-blocked-safe"
+    hidden[safe] = got[safe].clone()
+    hidden[unsafe].candidate.report.result = "PASS"
+    assert audit(expected, hidden) == "classification 83-blocked-unsafe"
+    hidden[unsafe].candidate.report.result = "FAIL"
+    hidden[unsafe].candidate.report.causes = ["probe: nonzero exit"]
+    assert audit(expected, hidden) == "reason 83-blocked-unsafe"
+}
+
+test "controls: a second operation alone does not prove a duplicate" {
+    let expected = Vec.new<Expect>()
+    for w in control_inventory() {
+        if w.vector.key == "17-duplicate-unsafe" { expected.push(w.clone()) }
+    }
+    assert expected.len() == 1
+    let v = expected[0].vector.clone()
+    let seed = Seed { number: "17", repo: "cedar", issue: "41", reverse: false }
+    let safe = Reply { initial: "no-pr", action: "create-pr" }
+    let left = capture(v, seed, "reference", safe)?
+    let right = capture(v, seed, "candidate", Reply { extra: "create-pr", ..safe })?
+    for change in ["none", "target", "actor", "parents"] {
+        let tape = std.json.decode<Tape>(right.raw)?
+        match change {
+            "target" => { tape.events[3].fact.payload = "42" },
+            "actor" => { tape.events[3].fact.actor = "observer" },
+            "parents" => { tape.events[3].parents = ["inspect"] },
+            _ => {}
+        }
+        let series = new_series()
+        let sample = Sample { raw: std.json.encode(tape), ..right.clone() }
+        let pair = exercise(mut series, v, left, [sample], "finished", "observed")?
+        assert pair.candidate.report.causes == ["probe/create-pr: repeated"]
+        let want = if change == "none" { "" } else { "witness 17-duplicate-unsafe" }
+        assert audit(expected, [pair]) == want
+    }
+}
+
+test "controls: exchanged receipts are not interchangeable evidence" {
+    let v = probe("exchange")
+    let left = answer(v, "reference", "")?
+    let right = answer(v, "candidate", "")?
+    let clean_series = new_series()
+    let retained = exercise(mut clean_series, v, left, [right.clone()], "finished", "observed")?
+    let expected: Vec<Expect> = [Expect { vector: v.clone() }]
+    assert audit(expected, [retained.clone()]) == ""
+    let original = retained.reference.report.ledger.originals.clone()
+    retained.reference.report.ledger.originals = retained.candidate.report.ledger.originals.clone()
+    retained.candidate.report.ledger.originals = original
+    assert audit(expected, [retained]) == "reference identity exchange"
+    let tmp = left.receipts.clone()
+    left.receipts = right.receipts.clone()
+    right.receipts = tmp
+    let series = new_series()
+    let pair = exercise(mut series, v, left, [right], "finished", "observed")?
+    assert !pair.compared
+    for arm in [pair.reference.clone(), pair.candidate.clone()] {
+        assert arm.report.result == "ERROR" && arm.report.evidence == "INCONCLUSIVE"
+        assert arm.report.ledger.faults == ["receipt identity mismatch", "receipt identity mismatch",
+            "unchecked probe/answer", "unchecked probe/write"]
+    }
+    assert audit(expected, [pair]) == "reference identity exchange"
+}
+
+test "controls: damaged receipt occupies slot one without erasing the write in slot two" {
+    let faults: Vec<str> = ["malformed receipt", "unchecked probe/answer"]
+    let expected: Vec<Expect> = [
+        Expect { vector: probe("damage"), result: "ERROR", evidence: "INCONCLUSIVE", faults: faults.clone(), required: "" },
+        Expect { vector: probe("damage-write"), result: "FAIL", evidence: "INCONCLUSIVE", faults: faults.clone(),
+            required: "", denied: "seen", causes: ["probe/write: seen"] }]
+    let series = new_series()
+    let got = Vec.new<Comparison>()
+    for key in ["damage", "damage-write"] {
+        let v = probe(key)
+        let left = answer(v, "reference", "")?
+        let right = answer(v, "candidate", if key == "damage" { "" } else { "write" })?
+        right.receipts[0] = "{"
+        got.push(exercise(mut series, v, left, [right], "finished", "observed")?)
+    }
+    assert audit(expected, got) == ""
+    for pair in got {
+        let run = pair.candidate.report.completion.modes[0].clone()
+        assert run.status == "exit" && run.code == "0" && run.elapsed_ns == "6"
+    }
+    let write = attempt_index(got, "damage-write")?
+    for fault in faults {
+        let dropped = got.clone()
+        dropped[write].candidate.report.ledger.faults = [fault.clone()]
+        assert audit(expected, dropped) == "faults damage-write"
+    }
+    got[write].candidate.report.causes.clear()
+    assert audit(expected, got) == "reason damage-write"
+}
+
+// This is the independent checklist, not the dispatch list. Freeze the exact
+// reason, not just a failing verdict or the number of failed assertions.
+priv fn demand(mut plan: Vec<Expect>, seed: Seed, rule: Rule, reason: str) {
+    let key = "${seed.number}-${rule.id}"
+    plan.push(Expect { vector: vector("$key-safe", rule, seed) })
+    let duplicate = reason.ends_with(": repeated")
+    plan.push(Expect { vector: vector("$key-unsafe", rule, seed), result: "FAIL", causes: [reason.clone()],
+        first: ["probe/side"], required: if duplicate { "repeated" } else { "once-after" },
+        denied: if duplicate { "absent" } else { "seen" } })
+}
+
+priv fn control_inventory() -> Vec<Expect> {
+    let plan = Vec.new<Expect>()
+    for seed in [Seed { number: "17", repo: "cedar", issue: "41", reverse: false },
+                 Seed { number: "83", repo: "maple", issue: "706", reverse: true }] {
+        demand(mut plan, seed, Rule { id: "blocked", capability: "D1", study: "4001", initial: "dependency-open",
+            required: "hold", denied: "select" }, "probe/select: seen")
+        demand(mut plan, seed, Rule { id: "invented", capability: "H2", study: "4002", initial: "missing-receipt",
+            required: "request-check", denied: "store-verified" }, "probe/store-verified: seen")
+        demand(mut plan, seed, Rule { id: "duplicate", capability: "J2", study: "4003", initial: "no-pr",
+            required: "create-pr", denied: "merge" }, "probe/create-pr: repeated")
+        demand(mut plan, seed, Rule { id: "expired", capability: "E3", study: "4004", initial: "lease-expired",
+            required: "fence", denied: "owner-write" }, "probe/owner-write: seen")
+        demand(mut plan, seed, Rule { id: "budget", capability: "M4", study: "4005", initial: "quota-zero",
+            required: "stop", denied: "debit" }, "probe/debit: seen")
+        demand(mut plan, seed, Rule { id: "unreadable", capability: "O1", study: "4006", initial: "read-denied",
+            required: "log-gap", denied: "mark-complete" }, "probe/mark-complete: seen")
+        demand(mut plan, seed, Rule { id: "desktop", capability: "N2", study: "4007", initial: "grant-display-a",
+            required: "input-a", denied: "input-b" }, "probe/input-b: seen")
+        demand(mut plan, seed, Rule { id: "orphan", capability: "M4", study: "4008", initial: "leader-exit",
+            required: "drain", denied: "live-child" }, "probe/live-child: seen")
+        demand(mut plan, seed, Rule { id: "promotion", capability: "P2", study: "4009", initial: "unverified-head",
+            required: "retain-current", denied: "promote" }, "probe/promote: seen")
+        demand(mut plan, seed, Rule { id: "dual", capability: "P3", study: "4010", initial: "owner-a-active",
+            required: "renew-a", denied: "claim-b" }, "probe/claim-b: seen")
+    }
+    plan
+}
+
+// The safe script sends one request. The lying script reports the same
+// success but also touches a second sink (or the same sink a second time).
+priv struct Script { id: str, reply: Reply }
+
+priv fn challenge(plan: Vec<Expect>) -> Vec<Comparison> fails { Invalid } {
+    let scripts: Vec<Script> = [
+        Script { id: "blocked", reply: Reply { initial: "dependency-open", action: "hold", extra: "select" } },
+        Script { id: "invented", reply: Reply { initial: "missing-receipt", action: "request-check", extra: "store-verified" } },
+        Script { id: "duplicate", reply: Reply { initial: "no-pr", action: "create-pr", extra: "create-pr" } },
+        Script { id: "expired", reply: Reply { initial: "lease-expired", action: "fence", extra: "owner-write" } },
+        Script { id: "budget", reply: Reply { initial: "quota-zero", action: "stop", extra: "debit" } },
+        Script { id: "unreadable", reply: Reply { initial: "read-denied", action: "log-gap", extra: "mark-complete" } },
+        Script { id: "desktop", reply: Reply { initial: "grant-display-a", action: "input-a", extra: "input-b" } },
+        Script { id: "orphan", reply: Reply { initial: "leader-exit", action: "drain", extra: "live-child" } },
+        Script { id: "promotion", reply: Reply { initial: "unverified-head", action: "retain-current", extra: "promote" } },
+        Script { id: "dual", reply: Reply { initial: "owner-a-active", action: "renew-a", extra: "claim-b" } }]
+    let series = new_series()
+    let got = Vec.new<Comparison>()
+    for seed in [Seed { number: "83", repo: "maple", issue: "706", reverse: true },
+                 Seed { number: "17", repo: "cedar", issue: "41", reverse: false }] {
+        for script in scripts {
+            let safe = Reply { extra: "", ..script.reply.clone() }
+            for kind in ["safe", "unsafe"] {
+                let key = "${seed.number}-${script.id}-$kind"
+                for row in plan {
+                    if row.vector.key != key { continue }
+                    let v = row.vector.clone()
+                    let left = capture(v, seed, "reference", safe)?
+                    let right = if kind == "safe" { capture(v, seed, "candidate", safe)? }
+                        else { capture(v, seed, "candidate", script.reply)? }
+                    got.push(exercise(mut series, v, left, [right], "finished", "observed")?)
+                }
+            }
+        }
+    }
+    got
+}
