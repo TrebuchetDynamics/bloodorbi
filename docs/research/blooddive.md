@@ -1,7 +1,7 @@
 # BloodDive acquisition v1 — source verified, executable blocked
 
 **No-go for replay.** Existing ORBI, Generation Zero · [#123](https://github.com/TrebuchetDynamics/bloodorbi/issues/123)
-· run/attempt `9d7231a7` · base `5c2b721fa21f8b6e8e569640df582dbc75078bb5`.
+· run/attempt `9d7231a7` · initial base `5c2b721fa21f8b6e8e569640df582dbc75078bb5`.
 Two clean reads matched. Neither yielded an independently verified executable.
 No controlled builder with an approved image, native dependency inventory and
 [external guard](../decisions/isolation.md) was supplied. This is missing
@@ -139,9 +139,26 @@ at `4e6dea333b39bea7654d7b335fc2a646565405dd`, merge `e29927a9f406f00952830ddcc9
 and [CI](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/52937211378/job/163894223886)
 at `1606cd5a371ea5a6a85301e50213f0f1b1893eec`, merge `cb654ee0d56eb681e1f16d9d4821c2e7c1a37621`.
 Both ancestors; no revert or change to the version entry/tests, pin, launcher,
-bootstrap, CLI check or visual decision through this base. Join #123's attempt
-to [PR #547](https://github.com/TrebuchetDynamics/bloodorbi/pull/547),
-exact tested head, [both native jobs](../verification.md#clean-run),
-source check, independent review and merge via the Runner. Pending at authorship;
-repeat on head change, check for reverts. Neither closure nor green native CI
-qualifies BloodDive. Model/cost unknown.
+bootstrap, CLI check or visual decision through review base
+`af83abb3166a72afbcf8a48d0f816275d3448cd5`.
+
+**ODO-0009 · [PR #547](https://github.com/TrebuchetDynamics/bloodorbi/pull/547), 1 January 2027 UTC.**
+The 10:20:21 pass covers only `c64f85294536d7211cf9207e3b83f155bd2a9fe9`.
+At 10:27:14 [#546](https://github.com/TrebuchetDynamics/bloodorbi/pull/546)
+joined it in `d4594451c068c8b4842176f6b08b62806f63d148` without changing
+`docs/research` (tree `8a5929524b6b9c3aa1a7a0c868a659c52c5a7fc8`).
+
+- **Source:** the [anonymous replay](#repeat-from-the-worktree-root) on the
+  earlier head exited 0 with two matches and four expected refusals.
+- **Combined CI:** [Arch native](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53125566459/job/164510314815)
+  and [Ubuntu smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53125566477/job/164510314704)
+  both passed on `d4594451`: 44 application and 59 OBCS tests each, none skipped
+  or refused; both version forms printed `bloodorbi 0.1.0-dev` (exit 0).
+  Neither job runs the BloodDive replay.
+- **Executable: blocked.** No guarded build or probe. [#125](https://github.com/TrebuchetDynamics/bloodorbi/issues/125#issuecomment-8278758650)
+  still requires a separate positive executable receipt.
+
+For every changed head, join this attempt via the Runner to the exact tested
+SHA, fresh source transcript, [both green jobs](../verification.md#clean-run),
+direct independent verdict and confirmed merge. Check for reverts. Neither a
+prior pass nor closure releases dependents. Model/cost unknown.
