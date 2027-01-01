@@ -94,6 +94,13 @@ Missing or superseded checks are incomplete. Require both checks and
 independent review on the final head and record the merge before admitting
 dependent work. This check does not establish A1/A4 conformance.
 
+## Disposable workload gate
+
+Neither native job proves containment. For the [Linux isolation decision](decisions/isolation.md),
+check the exact-tree receipts and run the offline refusal controls. Without an
+independently verified outer guard, stop before launching even a test child.
+The measured profile is **no-go** for fixture runs and child supervision.
+
 ## What `scripts/verify` runs
 
 The standalone [package](../bloodorbi/package.blood) lives below the root
