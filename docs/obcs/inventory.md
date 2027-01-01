@@ -42,8 +42,7 @@ Expect exit 0, first 69 gaps, then 69 rows with one current P2 binding
 (`007` revision `1`, study `9007199254740993`, trace `demo`) and 68 gaps.
 Read in catalog order, then generation and ASCII case ID within each link
 list. `C` is critical, `M` additional mandatory (both Escape Velocity relevant),
-`F` future. `owner` names a planning issue or explicitly says `unknown`;
-resolve missing ownership before admission. `intent` is proposed, not approved.
+`F` future. `intent` is proposed, not approved.
 Unsettled mandatory intent stays `UNRESOLVED`; future work starts `DEFERRED`.
 Neither priority nor intent overwrites the v1 case's own fields.
 
@@ -56,6 +55,23 @@ accept bad data. For `orphan` restore the registered capability; for `revision`
 restore the original case or submit the change for independent approval and
 advance its revision. Discard scratch output on failure. There is no fallback;
 label any separately retained older report **historical**, never current.
+
+## Who owns a gap?
+
+`owner` points to one planning issue, not an assignee, approval or test result.
+Use the dedicated pack’s stated output in [#20](https://github.com/TrebuchetDynamics/bloodorbi/issues/20)
+(#46–#79), not incidental coverage in another pack. For example, D2 points
+to [#52](https://github.com/TrebuchetDynamics/bloodorbi/issues/52).
+#35 owns A2 and the first explanation cases with their D1 contrast;
+#51 owns the broader D1 graph pack and #71 the L5 visibility pack. O4 and P2
+keep their #32 registry links even though #77 and #78 own their respective
+characterization cases.
+
+Reserve `unknown` for genuinely unassigned future requirements and resolve
+ownership before admission. On reassignment, update the registry and its
+[independent check](../../obcs/registry_tests.blood) for future builds only.
+Replay a historical report with its recorded registry revision and frozen
+inputs; never rewrite its owners.
 
 ## Add a characterization pack
 
