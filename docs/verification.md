@@ -33,7 +33,7 @@ git status --porcelain
 ```
 
 Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
-21 native tests executed and passed (three CLI and 18 execution, none skipped
+25 native tests executed and passed (three CLI and 22 execution, none skipped
 or refused), an ELF 64-bit x86-64 executable and `Native CLI smoke passed`.
 The CLI tests call `main`
 with Blood's test argument and capture layers. The shell only drives tools and
@@ -67,7 +67,7 @@ From the root after bootstrap:
 (cd bloodorbi && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'execution:')
 ```
 
-Expect 18 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
+Expect 22 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
 seam, not a CLI command or an engine trial. Start a `Recording` with the
 controller's current key. Call `observe` once per sealed record, including
 rejected and truncated records. The controller supplies `Capture`, **not**
@@ -77,8 +77,11 @@ allocation, `NoId` means the protocol has none, `Missing` is a gap. On an
 ID-less channel require exclusive custody, one outstanding turn and a stable
 original record handle across replay. Without this association don't attribute
 by time or content. Use separate operation IDs for concurrent activities of
-the same kind and each physical submission. Parents name earlier journal
-positions. Native counters order one producer/channel only; UTC may regress.
+the same kind and each physical submission. Keep each native request and its
+stop on the same producer/channel with the same request ID. Concurrent turns
+on one channel need distinct request IDs. A late broker send remains counted
+but cannot establish a usable turn. Parents name earlier journal positions.
+Native counters order one producer/channel only; UTC may regress.
 
 Synthetic examples for one fact: `v1 tool-start`, `{"v":1,"event":"tool-start"}`
 plus LF, or that JSON prefixed with `data: ` and followed by two LFs. Split
@@ -86,7 +89,8 @@ anywhere, including inside UTF-8. The recorder keeps size, SHA-256 of at most
 4096 bytes and the opaque reference, never the text. Unknown kinds and parse
 failures remain inspectable through that reference. `frame_counts` separates
 unknown records from known normalized ones; bad includes gaps and conflicts.
-Only `Normalized` facts contribute to semantic counts. `evidence_gap` reports
+Only `Normalized` facts contribute to semantic counts. Synthesis cannot
+supply reported usage or price. `evidence_gap` reports
 missing evidence, **not** a verdict. On `UnknownOutcome` reconcile the
 original operation with independent readback; do not resubmit. A stale frame
 needs the matching attempt and lease, not relabeling.
@@ -200,7 +204,7 @@ conformance result.
   reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
 
 To prove failure propagation after bootstrap, run this separate negative
-control. Expect exit **1**, `2 != 0`, 20 passed and one failed, before the
+control. Expect exit **1**, `2 != 0`, 24 passed and one failed, before the
 release build. Only the disposable copy is changed and discarded.
 
 ```sh

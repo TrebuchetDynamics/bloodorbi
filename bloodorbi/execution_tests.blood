@@ -185,6 +185,13 @@ test "execution: replay counts physical frames but charges usage and readback on
     assert has_fact(r, 1, .AmountPending) && has_fact(r, 1, .Estimate(12)) && !has_fact(r, 1, .Price(12))
     let s = frame_counts(r, .Cli)
     assert s.observed == 7 && s.normalized == 4 && s.duplicate == 2 && s.bad == 1
+    observe(mut r, u, [Vec.filled<u8>(4097, 65)])
+    assert r.events[7].delivery == .Conflict && r.events[7].fact == .Invalid(.Oversize)
+    emit(mut r, Capture { synthesized: true, ..receipt(9, .Engine) }, "price:12")
+    emit(mut r, Capture { synthesized: true, ..receipt(10, .Engine) }, "usage:0")
+    assert count_fact(r, .Usage(0)) == 1 && count_fact(r, .Price(12)) == 0
+    emit(mut r, receipt(11, .Engine), "price:12")
+    assert count_fact(r, .Price(12)) == 1
 }
 
 test "execution: malformed, truncated, oversized and unknown frames retain bounded evidence" {
@@ -257,6 +264,10 @@ test "execution: cancellation requires its request; late cancellation cannot rew
     assert !has_fact(timely, 1, .CancelConfirmed)
     emit(mut timely, receipt(2, .Engine), "cancel-confirmed")
     assert has_fact(timely, 1, .CancelConfirmed) && !has_fact(timely, 1, .Cleanup)
+    let mismatch = Recording { current: assignment() }
+    emit(mut mismatch, Capture { request_id: .Id(42), ..receipt(1, .Controller) }, "cancel")
+    emit(mut mismatch, Capture { request_id: .Id(43), ..receipt(2, .Engine) }, "cancel-confirmed")
+    assert mismatch.events[1].delivery == .Gap && !has_fact(mismatch, 1, .CancelConfirmed)
     emit(mut timely, receipt(3, .Engine), "terminal-cancelled")
     assert has_fact(timely, 1, .Terminal(.Cancelled)) && !has_fact(timely, 1, .Terminal(.Complete))
 }
@@ -361,4 +372,100 @@ test "execution: neither an unrelated terminal nor an unknown safety event fills
         assert evidence_gap(r) == .Some(.Partial)
         if token == "unknown:opaque" { assert r.events[0].fact == .Unknown }
     }
+}
+
+test "execution: mismatched stops cannot settle concurrent activity" {
+    for pair in [("tool-start", "tool-result"), ("model-request", "model-stop"), ("ack", "terminal")] {
+        let r = Recording { current: assignment() }
+        emit(mut r, Capture { request_id: .Id(20), ..receipt(1, .Engine) }, pair.0)
+        emit(mut r, Capture { request_id: .Id(21), ..receipt(2, .Engine) }, pair.1)
+        assert r.events[1].delivery == .Gap
+        emit(mut r, Capture { request_id: .Id(20), ..receipt(3, .Engine) }, pair.1)
+        assert r.events[2].delivery == .Normalized
+        emit(mut r, Capture { request_id: .Id(20), ..receipt(4, .Engine) }, pair.1)
+        assert r.events[3].delivery == .Conflict
+    }
+    let r = Recording { current: assignment() }
+    emit(mut r, receipt(1, .Engine), "model-request")
+    emit(mut r, Capture { channel: 2, ..receipt(2, .Engine) }, "model-stop")
+    emit(mut r, receipt(3, .Engine), "terminal")
+    assert !has_fact(r, 1, .ModelStop) && r.events[2].failure == .Some(.UnknownOutcome)
+    emit(mut r, receipt(4, .Engine), "stream")
+    assert r.events[3].delivery == .Conflict
+}
+
+test "execution: one ID-less turn per channel; no late or hidden resubmission" {
+    let r = Recording { current: assignment() }
+    emit(mut r, receipt(1, .Engine), "start")
+    emit(mut r, Capture { operation: 2, ..receipt(2, .Engine) }, "start")
+    emit(mut r, Capture { operation: 2, channel: 2, ..receipt(3, .Engine) }, "start")
+    assert r.events[1].delivery == .Conflict && r.events[2].delivery == .Normalized
+    let parallel = Recording { current: assignment() }
+    for pair in [(1u64, 1u64), (2, 2), (3, 2), (4, 1)] {
+        let c = Capture { operation: pair.1, request_id: .Id(pair.1), ..receipt(pair.0, .Engine) }
+        emit(mut parallel, c, if pair.0 < 3 { "start" } else { "terminal" })
+    }
+    emit(mut parallel, receipt(5, .Supervisor), "exit:0")
+    emit(mut parallel, receipt(6, .Supervisor), "cleanup")
+    assert evidence_gap(parallel) == .None && count_fact(parallel, .Terminal(.Complete)) == 2
+    let late = Recording { current: assignment() }
+    emit(mut late, receipt(1, .Engine), "ack")
+    emit(mut late, receipt(2, .Engine), "terminal")
+    emit(mut late, receipt(3, .Supervisor), "exit:0")
+    emit(mut late, receipt(4, .Supervisor), "cleanup")
+    assert evidence_gap(late) == .None
+    emit(mut late, receipt(5, .Broker), "submitted")
+    emit(mut late, reply(6, 5), "usable")
+    assert count_fact(late, .Submitted) == 1 && observed_authority(late, 1) == .Unresolved
+    assert evidence_gap(late) == .Some(.Partial)
+    let split = Recording { current: assignment() }
+    emit(mut split, receipt(1, .Broker), "submitted")
+    emit(mut split, reply(2, 1), "usable")
+    emit(mut split, Capture { request_id: .Id(7), ..reply(3, 1) }, "rejected")
+    assert split.events[2].delivery == .Gap && observed_authority(split, 1) == .Unresolved
+    emit(mut split, Capture { operation: 2, ..receipt(4, .Broker) }, "submitted")
+    emit(mut split, Capture { operation: 2, ..reply(5, 4) }, "usable")
+    assert count_fact(split, .Submitted) == 2 && observed_authority(split, 2) == .Unresolved
+}
+
+test "execution: exit with an open write stays uncertain even after late readback" {
+    let r = Recording { current: assignment() }
+    emit(mut r, receipt(1, .Engine), "ack")
+    emit(mut r, Capture { operation: 2, ..receipt(2, .Controller) }, "effect-required")
+    emit(mut r, receipt(3, .Engine), "terminal")
+    emit(mut r, receipt(4, .Supervisor), "exit:0")
+    emit(mut r, Capture { operation: 2, ..receipt(5, .Observer) }, "effect-verified")
+    emit(mut r, receipt(6, .Supervisor), "cleanup")
+    assert r.events[3].failure == .Some(.UnknownOutcome) && evidence_gap(r) == .Some(.UnknownOutcome)
+    for token in ["tool-request", "permission-request", "stream", "wait"] {
+        let missing = Recording { current: assignment() }
+        emit(mut missing, receipt(1, .Engine), "start")
+        emit(mut missing, receipt(2, .Engine), token)
+        emit(mut missing, receipt(3, .Engine), "terminal")
+        emit(mut missing, receipt(4, .Supervisor), "exit:0")
+        emit(mut missing, receipt(5, .Supervisor), "cleanup")
+        assert evidence_gap(missing) != .None
+    }
+    let complete = Recording { current: assignment() }
+    for token in ["start", "tool-request", "permission-request", "granted", "tool-start", "tool-result",
+                  "model-request", "wait", "stream", "model-stop", "terminal"] {
+        emit(mut complete, receipt(complete.events.len() + 1, .Engine), token)
+    }
+    emit(mut complete, receipt(12, .Supervisor), "exit:0")
+    emit(mut complete, receipt(13, .Supervisor), "cleanup")
+    assert evidence_gap(complete) == .None && frame_counts(complete, .Cli).normalized == 13
+}
+
+test "execution: conflicting checkpoint claim and fresh creation are not continuation proof" {
+    let copy = Checkpoint { owner: assignment(), digest: 4, position: 10 }
+    let r = Recording { current: assignment() }
+    emit(mut r, Capture { checkpoint: .Some(copy.clone()), ..receipt(1, .Observer) }, "copy-verified")
+    emit(mut r, Capture { checkpoint: .Some(Checkpoint { digest: 5, ..copy.clone() }), ..receipt(2, .Engine) }, "resume")
+    emit(mut r, Capture { checkpoint: .Some(copy.clone()), ..receipt(3, .Observer) }, "position-read")
+    assert has_fact(r, 1, .ResumeClaim) && recovery(r, 1) == .Unverified
+    let fresh = Recording { current: assignment() }
+    emit(mut fresh, receipt(1, .Observer), "created")
+    emit(mut fresh, receipt(2, .Engine), "created")
+    emit(mut fresh, receipt(3, .Observer), "continued")
+    assert recovery(fresh, 1) == .Unverified
 }

@@ -168,6 +168,7 @@ priv fn witnessed(c: Capture, fact: EngineFact) -> bool {
         .Exit(_) | .Signal(_) | .Cleanup | .Launched | .CredentialPresent => source == .Supervisor && !c.synthesized,
         .EffectRequired | .CancelRequest | .ResumeScheduled | .Finding(_) => source == .Controller && !c.synthesized,
         .CancelConfirmed | .CheckpointAck | .Terminal(_) => source == .Engine && !c.synthesized,
+        .Usage(_) | .Price(_) => !c.synthesized,
         _ => true
     }
 }
@@ -199,10 +200,7 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
     let c = e.capture
     if !owns(r, c.key) { return .Stale }
     if !valid_key(r.current) || c.handle == 0 || c.operation == 0 || c.channel == 0 { return .Bad }
-    if e.fact is .Invalid(.Oversize) | .Invalid(.Truncated) { return .Dropped }
-    for id in [c.event_id, c.request_id] {
-        if !(id is .Id(_) | .NoId) || id == .Id(0) { return .Gap }
-    }
+    let dropped = e.fact is .Invalid(.Oversize) | .Invalid(.Truncated)
     let last: Option<u64> = .None
     let elapsed: u64 = 0
     let exited = false
@@ -215,14 +213,19 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
         }
         if p.source != c.source || p.channel != c.channel { continue }
         if prior.delivery == .Normalized && p.native_sequence is .Some(n) { last = .Some(n) }
-        if (c.event_id != .NoId && c.event_id == p.event_id) || c.handle == p.handle ||
+        if (c.event_id is .Id(_) && c.event_id == p.event_id) || c.handle == p.handle ||
             (c.native_sequence != .None && c.native_sequence == p.native_sequence) {
-            if c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
+            // A matching bounded prefix is not proof of identical full records.
+            if !dropped && c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
                 c.truncated == p.truncated && e.bytes == prior.bytes &&
                 c.parents == p.parents && c.native_sequence == p.native_sequence && c.checkpoint == p.checkpoint &&
                 c.synthesized == p.synthesized && c.shape == p.shape && e.digest == prior.digest { return .Duplicate }
             return .Conflict
         }
+    }
+    if dropped { return .Dropped }
+    for id in [c.event_id, c.request_id] {
+        if !(id is .Id(_) | .NoId) || id == .Id(0) { return .Gap }
     }
     if e.fact is .Invalid(_) || !witnessed(c, e.fact) { return .Bad }
     if c.key.session == .NotCreated && !(e.fact is .Discovered | .Incompatible | .Launched | .Ready |
@@ -247,19 +250,64 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     if fact is .Response(_) | .Refusal && !submitted { return .Gap }
     let op = c.operation
     if fact == .Cleanup && !exited { return .Gap }
-    if exited && fact is .Exit(_) | .Signal(_) | .Terminal(_) | .CancelConfirmed { return .Conflict }
-    if terminal_seen(r, op) && fact is .Terminal(_) | .CancelRequest | .CancelConfirmed |
-        .EffectRequired | .ToolStart | .ModelRequest { return .Conflict }
+    if exited && fact is .Exit(_) | .Signal(_) | .Launched | .Ready | .Created { return .Conflict }
+    if (exited || terminal_seen(r, op)) && fact is .Terminal(_) | .CancelRequest | .CancelConfirmed |
+        .Started | .Ack | .EffectRequired | .ToolRequest | .ToolStart | .PermissionRequest |
+        .ModelRequest | .Waiting | .Streaming { return .Conflict }
     if fact == .CancelConfirmed && !has_fact(r, op, .CancelRequest) { return .Gap }
-    if fact is .ToolResult | .ToolFailure && !has_fact(r, op, .ToolStart) { return .Gap }
-    if fact == .ModelStop && !has_fact(r, op, .ModelRequest) { return .Gap }
-    if fact is .ToolStart | .ModelRequest | .Ack | .CancelConfirmed && has_fact(r, op, fact) { return .Conflict }
+    if fact is .ToolResult | .ToolFailure {
+        if !has_fact(r, op, .ToolStart) { return .Gap }
+        if has_fact(r, op, .ToolResult) || has_fact(r, op, .ToolFailure) { return .Conflict }
+    }
+    if fact is .ModelStop | .Waiting | .Streaming {
+        if !has_fact(r, op, .ModelRequest) { return .Gap }
+        if has_fact(r, op, .ModelStop) { return .Conflict }
+    }
+    if fact == .ToolRequest && has_fact(r, op, .ToolStart) { return .Conflict }
+    if fact == .Granted && !has_fact(r, op, .PermissionRequest) { return .Gap }
+    if fact is .ToolRequest | .ToolStart | .ModelRequest | .Started | .Ack | .EffectRequired |
+        .PermissionRequest | .Granted | .CancelRequest | .CancelConfirmed && has_fact(r, op, fact) { return .Conflict }
     if fact == .EffectRequired && has_fact(r, op, .EffectVerified) { return .Conflict }
     if fact is .CopyVerified | .PositionRead {
         let .Some(copy) = c.checkpoint else { return .Gap }
         if copy.owner != c.key || copy.digest == 0 { return .Bad }
     }
+    if fact is .Started | .Ack | .Terminal(_) && ambiguous_turn(r, c) { return .Conflict }
+    // A controller operation may contain both tool and model activity. Match
+    // native requests within each pair, never against the other activity.
+    for prior in r.events {
+        let p = prior.capture
+        if prior.delivery != .Normalized || p.operation != op { continue }
+        // These receipts may cross from controller to engine.
+        if (prior.fact == .CancelRequest && fact == .CancelConfirmed) ||
+            (prior.fact == .PermissionRequest && fact == .Granted) {
+            if p.request_id != c.request_id { return .Gap }
+        }
+        let paired = match prior.fact {
+            .Started | .Ack => fact is .Started | .Ack | .Terminal(_),
+            .ToolRequest => fact == .ToolStart,
+            .ToolStart => fact is .ToolResult | .ToolFailure,
+            .ModelRequest => fact is .ModelStop | .Waiting | .Streaming,
+            _ => false
+        }
+        if paired && (p.source != c.source || p.channel != c.channel || p.request_id != c.request_id) { return .Gap }
+    }
     .Normalized
+}
+
+// Concurrent turns sharing a producer epoch require distinct native IDs.
+priv fn ambiguous_turn(r: Recording, c: Capture) -> bool {
+    let closed = Set.new<u64>()
+    for e in r.events {
+        if e.delivery == .Normalized && e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
+    }
+    for e in r.events {
+        if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .Submitted) { continue }
+        let p = e.capture
+        if p.operation == c.operation || p.source != c.source || p.channel != c.channel || closed.contains(p.operation) { continue }
+        if p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id { return true }
+    }
+    false
 }
 
 priv fn terminal_seen(r: Recording, op: u64) -> bool {
@@ -279,15 +327,34 @@ priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
     if e.delivery is .Stale | .Duplicate { return .None }
     if e.delivery != .Normalized { return .Some(.Partial) }
     let op = e.capture.operation
+    // Process exit covers the whole scope, not just the operation on its
+    // receipt. A later readback must not erase uncertainty at the boundary.
+    if e.fact is .Exit(_) | .Signal(_) {
+        for p in r.events {
+            if p.delivery == .Normalized && p.fact is .EffectRequired | .ToolStart | .ModelRequest &&
+                outstanding(r, p.capture.operation) { return .Some(.UnknownOutcome) }
+        }
+    }
+    // Keep counting physical broker sends, even when they violate the turn
+    // boundary. Never attribute such a send to a previously completed turn.
+    if e.fact == .Submitted {
+        if ambiguous_turn(r, e.capture) { return .Some(.Partial) }
+        for p in r.events {
+            if p.delivery != .Normalized { continue }
+            if p.fact is .Exit(_) | .Signal(_) { return .Some(.Partial) }
+            if p.capture.operation == op && p.fact is .Submitted | .Terminal(_) { return .Some(.Partial) }
+        }
+    }
     match e.fact {
         .Failure(f) => .Some(f),
         .Response(.Usable) => .None,
         .Denied | .Refusal | .Response(_) => .Some(.Refused),
         .TransportLoss | .Interrupted => .Some(.UnknownOutcome),
-        .Terminal(_) | .Exit(_) | .Signal(_) if outstanding(r, op) => .Some(.UnknownOutcome),
+        .Terminal(_) if outstanding(r, op) => .Some(.UnknownOutcome),
         .Exit(code) if code != 0 => .Some(.Partial),
         .Signal(_) | .Terminal(.Failed) | .Terminal(.Cancelled) => .Some(.Partial),
-        .Terminal(.Complete) if has_fact(r, op, .CancelRequest) => .Some(.Partial),
+        .Terminal(.Complete) if has_fact(r, op, .CancelRequest) ||
+            (!has_fact(r, op, .Started) && !has_fact(r, op, .Ack) && !has_fact(r, op, .Submitted)) => .Some(.Partial),
         .Unknown | .ToolFailure | .Incompatible | .Finding(_) => .Some(.Partial),
         _ => .None
     }
@@ -326,6 +393,8 @@ priv fn evidence_gap(r: Recording) -> Option<EngineFailure> {
         if e.delivery != .Normalized { continue }
         if e.fact is .EffectRequired | .ToolStart | .ModelRequest && outstanding(r, op) { return .Some(.UnknownOutcome) }
         if e.fact is .Started | .Ack | .Submitted && !terminal_seen(r, op) { partial = true }
+        if e.fact == .ToolRequest && !has_fact(r, op, .ToolStart) { partial = true }
+        if e.fact == .PermissionRequest && !has_fact(r, op, .Granted) && !has_fact(r, op, .Denied) { partial = true }
         if e.fact == .Submitted && observed_authority(r, op) != .Usable { partial = true }
         if e.fact == .CancelRequest && !has_fact(r, op, .CancelConfirmed) { partial = true }
         if e.fact == .Cleanup { cleanup = true }
@@ -372,15 +441,11 @@ priv fn frame_counts(r: Recording, shape: Shape) -> FrameCounts {
 priv fn observed_authority(r: Recording, op: u64) -> Authority {
     let answer = Authority.Unresolved
     let refused = false
-    let submitted = false
     for e in r.events {
         if e.capture.operation != op || e.delivery is .Duplicate | .Stale { continue }
-        if e.delivery == .Conflict { return .Unresolved }
+        if e.delivery == .Conflict || (e.capture.source == .Broker && e.delivery != .Normalized) { return .Unresolved }
         if e.delivery != .Normalized { continue }
-        if e.fact == .Submitted {
-            if submitted { return .Unresolved }
-            submitted = true
-        }
+        if e.fact == .Submitted && e.failure != .None { return .Unresolved }
         if e.fact == .Refusal { refused = true }
         if e.fact is .Response(a) {
             if answer != .Unresolved && answer != a { return .Unresolved }
@@ -402,8 +467,14 @@ priv fn recovery(r: Recording, op: u64) -> Recovery {
         if c.operation != op || e.delivery is .Duplicate | .Stale { continue }
         if e.delivery != .Normalized { return .Unverified }
         match e.fact {
-            .Created => { fresh = c.source == .Observer && !c.synthesized },
-            .ResumeClaim => { claim = !c.synthesized && c.source == .Engine },
+            .Created if c.source == .Observer && !c.synthesized => {
+                if result == .Live { return .Unverified }
+                fresh = true
+            },
+            .ResumeClaim if !c.synthesized && c.source == .Engine => {
+                if claim || (c.checkpoint.is_some() && c.checkpoint != copy) { return .Unverified }
+                claim = true
+            },
             .CopyVerified if !claim && copy.is_none() => { copy = c.checkpoint.clone() },
             .PositionRead if claim && copy == c.checkpoint && result == .Unverified => { result = .Restored },
             .Continued if result == .Unverified && !fresh => { result = .Live },
