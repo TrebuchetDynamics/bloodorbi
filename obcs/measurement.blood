@@ -1,0 +1,321 @@
+namespace bloodorbi.obcs
+
+// #23: the writer's exact spelling is part of each schema. Never normalize
+// before comparing bytes, or hash repaired text as a baseline.
+priv fn measurement<T: std.Json>(raw: [u8]) -> T fails { Invalid } {
+    if raw.len > LIMIT { fail problem("size") }
+    let .Ok(record) = try std.json.decode_bytes<T>(raw) else { fail problem("json") }
+    if !std.bytes.eq(raw, std.json.encode(record)) { fail problem("noncanonical") }
+    record
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Baseline {
+    schema: str, id: str, stage: str, profile: str, version: str, source: str, locator: str, digest: str
+}
+
+priv fn positive(s: str) -> bool { unsigned(s) && s != "0" }
+
+priv fn read_baseline(raw: [u8]) -> Baseline fails { Invalid } {
+    let b = measurement<Baseline>(raw)?
+    if b.schema != "baseline-v1" { fail problem("schema") }
+    if !positive(b.id) { fail problem("id") }
+    if !"B0 B1 B2 B3 B4".split(" ").contains(b.stage) { fail problem("stage") }
+    if !token(b.locator) || !hex_pin(b.digest, 64) { fail problem("evidence") }
+    if !hex_pin(b.source, 40) || !token(b.version.replace(".", "-")) { fail problem("source") }
+    let known = match b.profile {
+        "historical" => b.version == "0.7.93" && b.source == "69e9cfe84fe52429e25ea5ddb1d02b4646dc4a09",
+        "deployed" | "release" => b.version == "0.7.95" && b.source == "d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66",
+        "upstream" => b.version == "0.7.95" && b.source == "5e8cdcce4b0e2a71c71fc42e68409818750136db",
+        "supported" | "candidate" | "self-hosted" => true,
+        _ => false
+    }
+    if !known { fail problem("profile") }
+    b
+}
+
+priv fn baseline_ref(raw: [u8]) -> str fails { Invalid } {
+    let _ = read_baseline(raw)?
+    "bo10x-368-v1:${sha(raw)}"
+}
+
+// This immutable index pins the full #361 r2 definitions and crosswalk,
+// including the exact order and membership of all sixteen rows.
+priv const REGISTRY_V2: str = "82c7a2b36641cba4d4a7328f04117f369e93a254c61db826173b779e37b630e1"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Endpoint { id: str, name: str, units: str, workloads: str, odo: str, obcs: str, issues: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ChallengeRegistry { schema: str, definitions: str, rows: Vec<Endpoint> }
+
+priv fn read_challenges(raw: [u8]) -> ChallengeRegistry fails { Invalid } {
+    let r = measurement<ChallengeRegistry>(raw)?
+    if sha(raw) != REGISTRY_V2 { fail problem("registry") }
+    r
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Workload {
+    schema: str, id: str, revision: str, license: str, manifest: str, shape: str, load: str, seed: str, ladder: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct EngineIdentity { engine: str, owner: str, digest: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Environment {
+    schema: str, profile: str, source: str, history: str, opencode: str, inventory: str, adapter: str,
+    runtime: Vec<EngineIdentity>
+}
+
+priv fn check_environment(p: Environment) fails { Invalid } {
+    if !hex_pin(p.source, 40) || !hex_pin(p.inventory, 64) || !hex_pin(p.adapter, 64) { fail problem("environment") }
+    if p.schema == "environment-v1" {
+        if p.history != HISTORY || p.opencode != "unknown" || !p.runtime.is_empty() ||
+            !"historical deployed release upstream".split(" ").contains(p.profile) { fail problem("history") }
+        return
+    }
+    if p.schema != "environment-v2" { fail problem("schema") }
+    if !"supported candidate self-hosted".split(" ").contains(p.profile) { fail problem("profile") }
+    if p.history != "not-applicable" || !(p.opencode == "not-applicable" || p.opencode == "unknown" || hex_pin(p.opencode, 64)) {
+        fail problem("history")
+    }
+    let count: u64 = if p.profile == "self-hosted" { 2 } else { 1 }
+    if p.runtime.len() != count { fail problem("runtime") }
+    for r in p.runtime {
+        if !token(r.engine) || !token(r.owner) || !hex_pin(r.digest, 64) { fail problem("runtime") }
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Campaign {
+    schema: str, id: str, revision: str, generation: str, registry: str, endpoint: str, unit: str,
+    capabilities: str, baseline: str, workload: Workload, reference: Environment, candidate: Environment,
+    stable: str, fallback: str, suite: str, assertion: str, evaluator: str, obcs: str, effects: str,
+    configuration: str, clock: str, sampling: str, authority: str, quota: str, price: str
+}
+
+priv fn check_cell(c: Campaign, r: ChallengeRegistry) fails { Invalid } {
+    let w = c.workload
+    if w.schema != "workload-v1" || !positive(w.revision) || !hex_pin(w.manifest, 64) ||
+        !(w.license == "synthetic" || w.license == "licensed") || !token(w.shape) || !token(w.load) || !unsigned(w.seed) {
+        fail problem("workload")
+    }
+    for row in r.rows {
+        if row.id != c.endpoint { continue }
+        if !row.workloads.split(" ").contains(w.id) { fail problem("workload") }
+        if c.capabilities != row.obcs { fail problem("capability") }
+        if !row.units.split(",").contains(c.unit) { fail problem("unit") }
+        let ladder = if c.unit == "issues" { "r1" } else { "none" }
+        if w.ladder != ladder { fail problem("ladder") }
+        return
+    }
+    fail problem("endpoint")
+}
+
+// The reviewer supplies the freeze separately. This checks a local identity,
+// not the availability or approval of any of its external artifacts.
+priv fn read_campaign(r: ChallengeRegistry, base: [u8], freeze: str, raw: [u8]) -> Campaign fails { Invalid } {
+    let c = measurement<Campaign>(raw)?
+    if c.schema != "campaign-v1" { fail problem("schema") }
+    if sha(raw) != freeze { fail problem("freeze") }
+    if c.registry != REGISTRY_V2 || sha(std.json.encode(r)) != c.registry { fail problem("registry") }
+    if !token(c.id) || !positive(c.revision) || !unsigned(c.generation) { fail problem("identity") }
+    let b = read_baseline(base)?
+    if c.baseline != "bo10x-368-v1:${sha(base)}" || b.profile != c.reference.profile || b.source != c.reference.source {
+        fail problem("baseline")
+    }
+    if c.candidate.profile != "candidate" && c.candidate.profile != "self-hosted" { fail problem("candidate") }
+    check_environment(c.reference)?
+    check_environment(c.candidate)?
+    check_cell(c, r)?
+    if !token(c.authority) { fail problem("authority") }
+    if !positive(c.quota) { fail problem("quota") }
+    if !hex_pin(c.clock, 64) { fail problem("clock") }
+    if !hex_pin(c.stable, 64) || !hex_pin(c.fallback, 64) || !hex_pin(c.suite, 64) || !hex_pin(c.assertion, 64) ||
+        !hex_pin(c.evaluator, 64) || !hex_pin(c.obcs, 64) || !hex_pin(c.effects, 64) || !hex_pin(c.configuration, 64) ||
+        !hex_pin(c.sampling, 64) || !hex_pin(c.price, 64) { fail problem("pin") }
+    c
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct OdoEntry { schema: str, id: str, revision: str, kind: str, note: str, utc_ns: str, locator: str, digest: str }
+
+priv fn read_odo(r: ChallengeRegistry, freeze: str, raw: [u8]) -> OdoEntry fails { Invalid } {
+    let o = measurement<OdoEntry>(raw)?
+    if o.schema != "odo-v1" { fail problem("schema") }
+    if sha(raw) != freeze { fail problem("freeze") }
+    if !positive(o.revision) || !text(o.note) || !token(o.locator) || !hex_pin(o.digest, 64) { fail problem("evidence") }
+    if o.utc_ns != "unknown" && !wall(o.utc_ns) { fail problem("clock") }
+    for row in r.rows {
+        if !row.odo.split(" ").contains(o.id) { continue }
+        let kind = if o.id == "ODO-0004" { "positive" } else { "incident" }
+        if o.kind != kind { fail problem("kind") }
+        return o
+    }
+    fail problem("odo")
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+priv struct MeasurementKey { campaign: str, generation: str, arm: str, run: str, attempt: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SizeTrial { ladder: str, size: str, receipt: str, verdict: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Exposure { decision: str, item: str, result: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Correction { previous: str, reason: str, actor: str, approval: str, utc_ns: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Reading {
+    schema: str, key: MeasurementKey, revision: str, receipt: str, locator: str, digest: str, sanitized: str,
+    start_utc_ns: str, end_utc_ns: str, elapsed_ns: str, outcome: str, state: str, unit: str, value: str,
+    exposure: str, trials: Vec<SizeTrial>, events: Vec<Exposure>, correction: Vec<Correction>
+}
+
+// Size is a trial key within the frozen cell. Only a contiguous prefix of
+// passes followed by a verified failure brackets a last validated size.
+priv fn check_bracket(w: Workload, s: Reading) fails { Invalid } {
+    let sizes = "1 10 100 1000 10000".split(" ")
+    let seen = Set.new<str>()
+    let at: u64 = 0
+    let complete = true
+    let last = ""
+    let stopped = false
+    for t in s.trials {
+        if t.ladder != w.ladder { fail problem("ladder") }
+        if !token(t.receipt) || !seen.insert(t.receipt.clone()) { fail problem("receipt") }
+        if stopped { fail problem("bracket") }
+        loop {
+            if at == sizes.len() { fail problem("bracket") }
+            if sizes[at] == t.size { break }
+            complete = false
+            at += 1
+            continue
+        }
+        at += 1
+        match t.verdict {
+            "pass" => last = t.size.clone(),
+            "failure" => stopped = true,
+            "cap" | "saturated" | "incomplete" => {
+                stopped = true
+                complete = false
+            },
+            _ => fail problem("verdict")
+        }
+    }
+    if s.state == "observed" && (!complete || !stopped || last.is_empty() || last != s.value) { fail problem("bracket") }
+}
+
+// Store the exact fraction, never a rounded percentage. A repeated receipt
+// does not add exposure, but a disputed classification is not a duplicate.
+priv fn check_rate(s: Reading) fails { Invalid } {
+    let selections = s.unit == "per_100_selections"
+    let seen = Map.new<str, str>()
+    let bad: u64 = 0
+    for e in s.events {
+        if !token(e.decision) || !token(e.item) { fail problem("identity") }
+        let key = "${e.decision}:${e.item}"
+        if seen.lookup(key) is .Some(old) {
+            if old != e.result { fail problem("conflict") }
+            continue
+        }
+        seen.insert(key, e.result.clone())
+        match e.result {
+            "bad-unclaimed" if selections => bad += 1,
+            "affected" if !selections => bad += 1,
+            "claimed" | "unclaimed" if selections => {},
+            "unaffected" if !selections => {},
+            _ => fail problem("exposure")
+        }
+    }
+    if s.exposure != "${seen.len()}" { fail problem("exposure") }
+    if s.state == "undefined" && seen.len() != 0 { fail problem("exposure") }
+    if s.state == "observed" && (seen.len() == 0 || s.value != "$bad") { fail problem("rate") }
+}
+
+priv fn read_sample(c: Campaign, expected: MeasurementKey, raw: [u8]) -> Reading fails { Invalid } {
+    let s = measurement<Reading>(raw)?
+    if s.schema != "sample-v1" { fail problem("schema") }
+    if s.key != expected || s.key.campaign != sha(std.json.encode(c)) || s.key.generation != c.generation ||
+        (s.key.arm != "reference" && s.key.arm != "candidate") || !token(s.key.run) || !token(s.key.attempt) || !positive(s.revision) {
+        fail problem("identity")
+    }
+    if !token(s.receipt) || !token(s.locator) || !hex_pin(s.digest, 64) || !hex_pin(s.sanitized, 64) { fail problem("evidence") }
+    if !wall(s.start_utc_ns) || !wall(s.end_utc_ns) || !unsigned(s.elapsed_ns) ||
+        (std.num.parse_i64(s.end_utc_ns) ?? 0) < (std.num.parse_i64(s.start_utc_ns) ?? 0) { fail problem("clock") }
+    if s.unit != c.unit { fail problem("unit") }
+    if !"completed failed cancelled truncated refused".split(" ").contains(s.outcome) { fail problem("outcome") }
+    if s.state == "observed" {
+        if !unsigned(s.value) || s.outcome == "truncated" || s.outcome == "refused" || s.outcome == "cancelled" { fail problem("value") }
+    } else if !s.value.is_empty() || !"unknown censored withheld not-applicable unsupported invalid incomplete undefined".split(" ").contains(s.state) {
+        fail problem("state")
+    }
+    if s.unit == "issues" { check_bracket(c.workload, s)? }
+    else if !s.trials.is_empty() { fail problem("unit") }
+    if s.unit == "per_100_selections" || s.unit == "per_100_attempts" { check_rate(s)? }
+    else if !s.events.is_empty() || !s.exposure.is_empty() || s.state == "undefined" { fail problem("unit") }
+    s
+}
+
+// One bounded evaluator batch. The row index addresses the original input
+// even for a malformed or oversized record. No mutable store or retry.
+priv struct Submission { expected: MeasurementKey, bytes: Vec<u8> }
+priv struct AuditRow { endpoint: str, digest: str, reason: str }
+priv struct SampleAudit { samples: Vec<Reading>, rows: Vec<AuditRow> }
+
+priv fn link_sample(c: Campaign, prior: Vec<Reading>, s: Reading) fails { Invalid } {
+    let linked = s.revision == "1" && s.correction.is_empty()
+    let receipts = Set.new<str>()
+    let _ = receipts.insert(s.receipt.clone())
+    for t in s.trials { if !receipts.insert(t.receipt.clone()) { fail problem("receipt") } }
+    for old in prior {
+        if old.key != s.key {
+            if receipts.contains(old.receipt) || old.digest == s.digest { fail problem("receipt") }
+            for t in old.trials { if receipts.contains(t.receipt) { fail problem("receipt") } }
+            continue
+        }
+        if old.revision == s.revision {
+            if std.json.encode(old) == std.json.encode(s) { fail problem("duplicate") }
+            fail problem("conflict")
+        }
+        if s.correction.len() != 1 { continue }
+        let link = s.correction[0]
+        let revision = std.num.parse_u64(s.revision) ?? 0
+        if revision > 1 && old.revision == "${revision - 1}" && sha(std.json.encode(old)) == link.previous &&
+            token(link.reason) && link.actor == c.authority && token(link.approval) && wall(link.utc_ns) { linked = true }
+    }
+    if !linked { fail problem("correction") }
+}
+
+priv fn audit_samples(c: Campaign, inputs: [Submission]) -> SampleAudit fails { Invalid } {
+    if inputs.len > 128 { fail problem("batch") }
+    let report = SampleAudit { samples: [], rows: [] }
+    for input in inputs {
+        let digest = if input.bytes.len() > LIMIT { "" } else { sha(input.bytes) }
+        let reason = try {
+            let s = read_sample(c, input.expected, input.bytes)?
+            link_sample(c, report.samples, s)?
+            report.samples.push(s)
+            "accepted"
+        } catch { e => e.field.clone() }
+        report.rows.push(AuditRow { endpoint: c.endpoint.clone(), digest, reason })
+    }
+    report
+}

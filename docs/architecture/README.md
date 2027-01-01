@@ -97,7 +97,10 @@ compares [scoped causal observations](../obcs/results.md#compare-synthetic-trace
 [traces_tests.blood](../../obcs/traces_tests.blood) replays synthetic arms only.
 [manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
-uses synthetic custody only. The suite must build without `bloodorbi/`
+uses synthetic custody only. [measurement.blood](../../obcs/measurement.blood)
+checks [BO10X records](../research/measurement-format.md);
+[measurement_tests.blood](../../obcs/measurement_tests.blood) replays the
+local registry index and synthetic baseline and campaign. The suite must build without `bloodorbi/`
 present. Live evaluation remains planned.
 Exchange versioned public data and
 invoke the artifact as a black box in isolation. Neither build links the
@@ -274,14 +277,19 @@ bloodorbi/main.blood
 bloodorbi/main_tests.blood
 bloodorbi/package.blood
 bloodorbi/package.lock
+obcs/baseline-v1.json
+obcs/campaign-v1.json
 obcs/fixtures.blood
 obcs/fixtures_tests.blood
 obcs/main.blood
 obcs/main_tests.blood
 obcs/manifest.blood
 obcs/manifest_tests.blood
+obcs/measurement.blood
+obcs/measurement_tests.blood
 obcs/package.blood
 obcs/package.lock
+obcs/registry-v2.json
 obcs/registry.blood
 obcs/registry_tests.blood
 obcs/results.blood
@@ -300,7 +308,8 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood; do
+  for file in obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
+      obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
     mv "$file" held
     git add -u obcs
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -318,9 +327,9 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require nine
-`Recheck the package inventory` refusals (missing ledger, validator,
-comparator, fixtures or one of the latter three test files, extra application or suite file). Blood requires ten named
+Expect exit 0 and `Layout and both routes checked`. Require 14
+`Recheck the package inventory` refusals (12 missing files from the loop
+above, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
 unapproved input, missing verification, broken file and broken anchor.

@@ -1,0 +1,318 @@
+namespace bloodorbi.obcs
+
+priv const BASELINE_BYTES: str = r#"{"schema":"baseline-v1","id":"9007199254740993","stage":"B1","profile":"deployed","version":"0.7.95","source":"d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66","locator":"synthetic-1","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#
+priv const BASELINE_REF: str = "bo10x-368-v1:84af4fc001c3acacf998aa9f3c471d1fb524ec4e301a391706ed46c7c6f1a74a"
+
+test "measurement: #417 hashes exactly one accepted baseline, not its parent or history" {
+    let fixture = provide { std.sys.SystemFs } { single_leaf("baseline-v1.json", LIMIT)? }
+    assert std.bytes.eq(fixture, BASELINE_BYTES)
+    for _ in 0..2 {
+        assert baseline_ref(fixture)? == BASELINE_REF
+        assert std.json.encode(read_baseline(BASELINE_BYTES)?) == BASELINE_BYTES
+    }
+    assert baseline_ref(BASELINE_BYTES.replace("synthetic-1", "synthetic-2"))? != BASELINE_REF
+    assert (try baseline_ref("$BASELINE_BYTES\n")) is .Err(e) && e.field == "noncanonical"
+    assert (try baseline_ref("unavailable:not-published")).is_err()
+}
+
+priv const FREEZE: str = "0b5f1459d870521be396d211096d0aa60d568b79269930d9d0ca1e4c38929909"
+
+priv fn registry_fixture() -> ChallengeRegistry needs { std.sys.Fs } fails { Invalid } {
+    read_challenges(single_leaf("registry-v2.json", LIMIT)?)?
+}
+
+priv fn campaign_fixture() -> Campaign needs { std.sys.Fs } fails { Invalid } {
+    let raw = single_leaf("campaign-v1.json", LIMIT)?
+    let base = single_leaf("baseline-v1.json", LIMIT)?
+    read_campaign(registry_fixture()?, base, FREEZE, raw)?
+}
+
+test "measurement: canonical only, cap before decode, exact IDs, B0 to B4" {
+    for stage in ["B0", "B1", "B2", "B3", "B4"] {
+        let raw = BASELINE_BYTES.replace("B1", stage)
+        for _ in 0..2 { assert std.json.encode(read_baseline(raw)?) == raw }
+    }
+    let raw = BASELINE_BYTES
+    for bad in [raw.replace("0.7.95", "0.7.93"), raw.replace("baseline-v1", "baseline-v2"),
+        raw.replace("9007199254740993", "18446744073709551616"), raw.replace("B1", "B5"),
+        raw.replace("\"id\":", "\"id\":\"3\",\"id\":"), raw.replace("\"id\":", "\"extra\":1,\"id\":"),
+        raw.replace("\"9007199254740993\"", "9007199254740993"), raw.replace("synthetic-1", r#"\ud800"#),
+        raw.replace("synthetic-1", r#"\u0073ynthetic-1"#), raw.replace("}", "")] {
+        assert (try baseline_ref(bad)).is_err()
+    }
+    let bytes = std.bytes.of_str(raw)
+    bytes[25] = 255
+    assert (try baseline_ref(bytes)).is_err()
+    assert (try baseline_ref(Vec.filled<u8>(LIMIT + 1, 255))) is .Err(e) && e.field == "size"
+}
+
+test "measurement: r2 crosswalk all sixteen rows and W01 through W21" {
+    let registry = provide { std.sys.SystemFs } { registry_fixture()? }
+    let raw = std.json.encode(registry)
+    assert registry.rows.len() == 16
+    for _ in 0..2 { assert std.json.encode(read_challenges(raw)?) == raw }
+    for bad in [raw.replace("W14", "W22"), raw.replace("STORAGE", "COST"), raw.replace("F1", "Z9"), raw.replace("ODO-0004", "ODO-0005")] {
+        assert (try read_challenges(bad)) is .Err(e) && e.field == "registry"
+    }
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let workloads = Set.new<str>()
+    for row in registry.rows {
+        for w in row.workloads.split(" ") {
+            let _ = workloads.insert(w.clone())
+            let next = c.clone()
+            next.endpoint = row.id.clone()
+            next.unit = row.units.split(",")[0].clone()
+            next.capabilities = row.obcs.clone()
+            next.workload.id = w.clone()
+            if next.unit != "issues" { next.workload.ladder = "none" }
+            let wire = std.json.encode(next)
+            for _ in 0..2 { assert std.json.encode(read_campaign(registry, BASELINE_BYTES, sha(wire), wire)?) == wire }
+        }
+    }
+    assert workloads.len() == 21
+}
+
+test "measurement: freeze binds both profile revisions, predecessor, source, runtime and expectations" {
+    let registry = provide { std.sys.SystemFs } { registry_fixture()? }
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let raw = std.json.encode(c)
+    assert sha(raw) == FREEZE
+    for _ in 0..2 { assert std.json.encode(read_campaign(registry, BASELINE_BYTES, FREEZE, raw)?) == raw }
+    for pin in [c.assertion.clone(), c.effects.clone(), c.candidate.source.clone(), c.candidate.runtime[0].digest.clone(), c.candidate.runtime[0].owner.clone(),
+        c.suite.clone(), c.evaluator.clone(), c.obcs.clone(), c.stable.clone(), c.fallback.clone(), c.candidate.inventory.clone(), c.reference.adapter.clone(), c.configuration.clone(), c.sampling.clone()] {
+        assert (try read_campaign(registry, BASELINE_BYTES, FREEZE, raw.replace(pin, c.clock))) is .Err(e) && e.field == "freeze"
+    }
+    for id in ["pi", "pi-bolt", "custom-wrapper", "pi-blood", "bloodborne", "opencode"] {
+        let wire = raw.replace("pi-blood", id)
+        for _ in 0..2 { assert std.json.encode(read_campaign(registry, BASELINE_BYTES, sha(wire), wire)?) == wire }
+    }
+    let swapped = raw.replace("\"owner\":\"synthetic\"", "\"owner\":\"other\"")
+    assert (try read_campaign(registry, BASELINE_BYTES, FREEZE, swapped)) is .Err(e) && e.field == "freeze"
+    for bad in [raw.replace("environment-v2", "environment-v1"), raw.replace("environment-v1", "environment-v3"),
+        raw.replace("unknown", "not-applicable"), raw.replace("W14", "W01"), raw.replace("C3", "Z9"),
+        raw.replace(c.clock, ""), raw.replace(c.authority, ""), raw.replace("\"quota\":\"1\"", "\"quota\":\"0\""),
+        raw.replace(BASELINE_REF, "unavailable:not-published"), raw.replace("deployed", "release")] {
+        assert (try read_campaign(registry, BASELINE_BYTES, sha(bad), bad)).is_err()
+    }
+    let rounded = BASELINE_BYTES.replace("9007199254740993", "9007199254740992")
+    assert (try read_campaign(registry, rounded, FREEZE, raw)) is .Err(e) && e.field == "baseline"
+}
+
+priv const SCALE: str = r#"{"schema":"sample-v1","key":{"campaign":"0b5f1459d870521be396d211096d0aa60d568b79269930d9d0ca1e4c38929909","generation":"0","arm":"reference","run":"run-1","attempt":"9007199254740993"},"revision":"1","receipt":"r1","locator":"raw-1","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sanitized":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start_utc_ns":"1700000000000000000","end_utc_ns":"1700000000000000030","elapsed_ns":"30","outcome":"completed","state":"observed","unit":"issues","value":"10","exposure":"","trials":[{"ladder":"r1","size":"1","receipt":"p1","verdict":"pass"},{"ladder":"r1","size":"10","receipt":"p2","verdict":"pass"},{"ladder":"r1","size":"100","receipt":"p3","verdict":"failure"}],"events":[],"correction":[]}"#
+
+priv fn expected_key() -> MeasurementKey {
+    MeasurementKey { campaign: FREEZE, generation: "0", arm: "reference", run: "run-1", attempt: "9007199254740993" }
+}
+
+priv fn replay_reading(c: Campaign, key: MeasurementKey, raw: str) fails { Invalid } {
+    for _ in 0..2 { assert std.json.encode(read_sample(c, key, raw)?) == raw }
+}
+
+test "measurement: positive ODO-0004, incidents, literal replacement character and independent UTC" {
+    let r = provide { std.sys.SystemFs } { registry_fixture()? }
+    let positive = r#"{"schema":"odo-v1","id":"ODO-0004","revision":"1","kind":"positive","note":"review �","utc_ns":"-1","locator":"report-4","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#
+    for n in 1..=8 {
+        let raw = positive.replace("ODO-0004", "ODO-000$n")
+        if n != 4 { raw = raw.replace("positive", "incident") }
+        for _ in 0..2 { assert std.json.encode(read_odo(r, sha(raw), raw)?) == raw }
+    }
+    assert (try read_odo(r, sha(positive), positive.replace("review", "other"))) is .Err(e) && e.field == "freeze"
+    for bad in [positive.replace("�", r#"\ud800"#), positive.replace("positive", "incident"), positive.replace("0004", "0040")] {
+        assert (try read_odo(r, sha(bad), bad)).is_err()
+    }
+}
+
+test "measurement: row 12 one matched cell, complete bracket requires every lower pass" {
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let key = expected_key()
+    replay_reading(c, key, SCALE)?
+    let p = read_sample(c, key, SCALE)?
+    let next = p.clone()
+    next.key.arm = "candidate"
+    next.receipt = "r2"
+    next.digest = c.effects.clone()
+    next.locator = "raw-2"
+    next.value = "100"
+    for t in mut next.trials { t.receipt = "c${t.size}" }
+    next.trials[2].verdict = "pass"
+    next.trials.push(SizeTrial { ladder: "r1", size: "1000", receipt: "c1000", verdict: "failure" })
+    replay_reading(c, next.key, std.json.encode(next))?
+    let pair = audit_samples(c, [submission(key, SCALE), submission(next.key, std.json.encode(next))])?
+    assert pair.samples.len() == 2 && pair.samples[0].value == "10" && pair.samples[1].value == "100"
+    next.trials[0].receipt = "p1"
+    assert audit_samples(c, [submission(key, SCALE), submission(next.key, std.json.encode(next))])?.rows[1].reason == "receipt"
+    for bad in [SCALE.replace("failure", "cap"), SCALE.replace("failure", "pass"), SCALE.replace("p2", "p1"),
+        SCALE.replace("\"value\":\"10\"", "\"value\":\"100\""), SCALE.replace("\"ladder\":\"r1\"", "\"ladder\":\"r2\"")] {
+        assert (try read_sample(c, key, bad)).is_err()
+    }
+    let partial = p.clone()
+    partial.trials = [p.trials[0].clone(), p.trials[2].clone()]
+    assert (try read_sample(c, key, std.json.encode(partial))) is .Err(e) && e.field == "bracket"
+    partial.state = "incomplete"
+    partial.value = ""
+    replay_reading(c, key, std.json.encode(partial))?
+    let capped = p.clone()
+    capped.trials[2].verdict = "cap"
+    capped.state = "censored"
+    capped.value = ""
+    replay_reading(c, key, std.json.encode(capped))?
+}
+
+test "measurement: exact receipt scope, monotonic domain, UTC, missing and interrupted attempts" {
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let key = expected_key()
+    for bad in [SCALE.replace("reference", "candidate"), SCALE.replace("9007199254740993", "9007199254740992"),
+        SCALE.replace("\"0\"", "\"1\""), SCALE.replace(FREEZE, c.clock), SCALE.replace("issues", "bytes"),
+        SCALE.replace("\"30\"", "\"-1\""), SCALE.replace("\"30\"", "\"18446744073709551616\""), SCALE.replace("raw-1", ""),
+        SCALE.replace("completed", "truncated"), SCALE.replace("1700000000000000030", "-5")] {
+        assert (try read_sample(c, key, bad)).is_err()
+    }
+    replay_reading(c, key, SCALE.replace("\"30\"", "\"18446744073709551615\""))?
+    let missing = read_sample(c, key, SCALE)?
+    missing.trials = []
+    missing.value = ""
+    for state in ["unknown", "censored", "withheld", "not-applicable", "unsupported", "invalid"] {
+        missing.state = state.clone()
+        replay_reading(c, key, std.json.encode(missing))?
+    }
+    for outcome in ["failed", "cancelled", "truncated", "refused"] {
+        missing.outcome = outcome.clone()
+        replay_reading(c, key, std.json.encode(missing))?
+    }
+}
+
+priv fn failure_cell(unit: str) -> Campaign needs { std.sys.Fs } fails { Invalid } {
+    let c = campaign_fixture()?
+    c.endpoint = "BO10X-FAILURE-001"
+    c.capabilities = "H2 J1 L2 L3 L4 O1"
+    c.workload.id = "W10"
+    c.workload.ladder = "none"
+    c.unit = unit.clone()
+    let raw = std.json.encode(c)
+    read_campaign(registry_fixture()?, BASELINE_BYTES, sha(raw), raw)?
+}
+
+priv fn empty_rate(c: Campaign) -> Reading fails { Invalid } {
+    let s = measurement<Reading>(SCALE)?
+    s.key.campaign = sha(std.json.encode(c))
+    s.unit = c.unit.clone()
+    s.state = "undefined"
+    s.value = ""
+    s.exposure = "0"
+    s.trials = []
+    s
+}
+
+test "measurement: row 15 two per hundred selections, not per unclaimed or attempted" {
+    let c = provide { std.sys.SystemFs } { failure_cell("per_100_selections")? }
+    let s = empty_rate(c)?
+    for i in 0..100 {
+        let result = if i < 2 { "bad-unclaimed" } else if i < 10 { "unclaimed" } else { "claimed" }
+        s.events.push(Exposure { decision: "d", item: "$i", result })
+    }
+    s.events.push(s.events[0].clone())
+    s.value = "2"
+    s.exposure = "100"
+    s.state = "observed"
+    replay_reading(c, s.key, std.json.encode(s))?
+    for wrong in ["10", "101", "90"] {
+        s.exposure = wrong.clone()
+        assert (try read_sample(c, s.key, std.json.encode(s))) is .Err(e) && e.field == "exposure"
+    }
+    s.exposure = "100"
+    s.events[100].result = "claimed"
+    assert (try read_sample(c, s.key, std.json.encode(s))) is .Err(e) && e.field == "conflict"
+    let other = provide { std.sys.SystemFs } { failure_cell("per_100_attempts")? }
+    s.key.campaign = sha(std.json.encode(other))
+    s.unit = other.unit.clone()
+    assert (try read_sample(other, s.key, std.json.encode(s))).is_err()
+}
+
+test "measurement: undefined exposure, incomplete and observed zero remain distinct" {
+    for unit in ["per_100_attempts", "per_100_selections"] {
+        let c = provide { std.sys.SystemFs } { failure_cell(unit)? }
+        let s = empty_rate(c)?
+        replay_reading(c, s.key, std.json.encode(s))?
+        s.state = "observed"
+        s.value = "0"
+        assert (try read_sample(c, s.key, std.json.encode(s))).is_err()
+        let result = if unit == "per_100_attempts" { "unaffected" } else { "claimed" }
+        s.events.push(Exposure { decision: "run", item: "1", result })
+        s.exposure = "1"
+        replay_reading(c, s.key, std.json.encode(s))?
+        s.state = "incomplete"
+        s.value = ""
+        replay_reading(c, s.key, std.json.encode(s))?
+    }
+}
+
+priv fn submission(key: MeasurementKey, raw: str) -> Submission {
+    Submission { expected: key.clone(), bytes: std.bytes.of_str(raw) }
+}
+
+test "measurement: audit keeps failures, conflicts and reused arm receipts in input order" {
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let key = expected_key()
+    let other = MeasurementKey { arm: "candidate", ..key.clone() }
+    let next = MeasurementKey { attempt: "9007199254740994", ..key.clone() }
+    let failed = read_sample(c, key, SCALE)?
+    failed.key = next.clone()
+    failed.receipt = "failed-2"
+    failed.outcome = "failed"
+    failed.digest = c.effects.clone()
+    failed.locator = "raw-2"
+    failed.trials = []
+    failed.state = "unknown"
+    failed.value = ""
+    let inputs = [submission(key, SCALE), submission(key, SCALE), submission(key, SCALE.replace("raw-1", "raw-3")),
+        submission(other, SCALE.replace("reference", "candidate")), submission(next, std.json.encode(failed)),
+        submission(next, "{"), Submission { expected: next, bytes: Vec.filled<u8>(LIMIT + 1, 255) }]
+    let report = audit_samples(c, inputs)?
+    assert report.samples.len() == 2 && report.samples[1].outcome == "failed"
+    assert report.rows.len() == 7 && report.rows[2].endpoint == c.endpoint
+    assert report.rows[0].digest != report.rows[2].digest
+    let reasons = ["accepted", "duplicate", "conflict", "receipt", "accepted", "json", "size"]
+    for i in 0..7 { assert report.rows[i].reason == reasons[i] }
+    assert (try audit_samples(c, Vec.filled<Submission>(129, submission(key, "")))) is .Err(e) && e.field == "batch"
+}
+
+test "measurement: append-only correction binds the preceding revision and attempt" {
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let key = expected_key()
+    let link = r#"{"previous":"cb44956646ba9278d06423a93f163406553e4f2b6e7aa6377cc5bdf7afc9ba64","reason":"timing","actor":"observer","approval":"review-2","utc_ns":"1700000000000000040"}"#
+    let corrected = SCALE.replace("\"revision\":\"1\"", "\"revision\":\"2\"").replace("\"30\"", "\"31\"").replace("\"correction\":[]", "\"correction\":[$link]")
+    for _ in 0..2 {
+        let report = audit_samples(c, [submission(key, SCALE), submission(key, corrected)])?
+        assert report.samples.len() == 2
+        assert std.json.encode(report.samples[0]) == SCALE
+        assert std.json.encode(report.samples[1]) == corrected
+    }
+    for bad in [corrected.replace(sha(SCALE), FREEZE), corrected.replace("review-2", ""), corrected.replace("\"revision\":\"2\"", "\"revision\":\"3\"")] {
+        let report = audit_samples(c, [submission(key, SCALE), submission(key, bad)])?
+        assert report.samples.len() == 1 && report.rows[1].reason == "correction"
+    }
+    assert audit_samples(c, [submission(key, corrected)])?.rows[0].reason == "correction"
+}
+
+test "measurement: non-rate cells retain exact counts, durations, byte and currency units" {
+    let r = provide { std.sys.SystemFs } { registry_fixture()? }
+    let c = provide { std.sys.SystemFs } { campaign_fixture()? }
+    let s = measurement<Reading>(SCALE)?
+    s.trials = []
+    s.value = "9007199254740993"
+    c.workload.ladder = "none"
+    for row in r.rows {
+        if row.units == "issues" || row.units.contains(",") { continue }
+        c.endpoint = row.id.clone()
+        c.capabilities = row.obcs.clone()
+        c.workload.id = row.workloads.split(" ")[0].clone()
+        c.unit = row.units.clone()
+        let raw = std.json.encode(c)
+        s.key.campaign = sha(raw)
+        let frozen = read_campaign(r, BASELINE_BYTES, s.key.campaign, raw)?
+        s.unit = c.unit.clone()
+        replay_reading(frozen, s.key, std.json.encode(s))?
+        s.unit = "seconds"
+        assert (try read_sample(frozen, s.key, std.json.encode(s))) is .Err(e) && e.field == "unit"
+    }
+}
