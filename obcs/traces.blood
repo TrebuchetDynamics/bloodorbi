@@ -1,0 +1,387 @@
+namespace bloodorbi.obcs
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+priv struct Effect {
+    operation: str, actor: str, head: str, grant: str, payload: str, worker: str, epoch: u64,
+    session: str, parent: str, lease: str, pid: str, path: str, ns: u64
+}
+
+// id is the stable sequence identity, not a position or timestamp.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+priv struct Step { id: str, parents: Vec<str>, fact: Effect }
+
+// The observer, not either program, owns the graph, allocation log and
+// #34 frames. Only the tape is wire data; a decoded report is never intake.
+priv struct TraceSpec { scope: Scope, version: str, steps: Vec<Step> }
+@derive(Eq)
+priv struct Rename { field: str, raw: str, role: str }
+@derive(Eq)
+priv struct Register { handle: str, origin: u64, names: Vec<Rename> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Tape { scope: Scope, binding: Binding, mode: str, handle: str, events: Vec<Step> }
+
+priv struct Sample { run: ModeRun, register: Register, raw: str, receipts: Vec<str> }
+priv struct Series { runner: Runner, used: Set<str> }
+priv struct TraceArm { ledger: Ledger, end: Completion, samples: Vec<Sample>, rejected: Vec<u64> }
+priv struct ModeDiff { mode: str, normalized: Vec<Step>, invalid: Vec<str>, changed: Vec<str>, first: Vec<str> }
+priv struct Judgment { report: AttemptReport, modes: Vec<ModeDiff> }
+priv struct Comparison { reference: Judgment, candidate: Judgment, compared: bool, delta: Vec<str>, first: Vec<str> }
+
+priv fn new_series() -> Series { Series { runner: new_runner(), used: Set.new<str>() } }
+
+// A handle names one physical observation throughout the evaluator series.
+// Retransmission of the identical original in its slot consumes no new slot.
+priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding, approvals: Vec<Approval>,
+    state: str, reason: str, samples: Vec<Sample>) -> TraceArm fails { Invalid } {
+    let l = prepare(mut series.runner, manifest, profile, b, approvals)?
+    let end = Completion { state: state.clone(), reason: reason.clone(), modes: [] }
+    let originals = Vec.new<Sample>()
+    let rejected = Vec.new<u64>()
+    for s in samples {
+        let repeated = false
+        for old in originals {
+            if old.run.mode == s.run.mode && old.raw == s.raw && old.receipts == s.receipts &&
+                std.json.encode(old.run) == std.json.encode(s.run) && old.register == s.register { repeated = true }
+        }
+        if repeated { continue }
+        originals.push(s.clone())
+        end.modes.push(s.run.clone())
+        // Each receipt carries its own binding. A faulty completion must not
+        // drop frames or move subsequent observations into different slots.
+        if s.run.scope == l.scope && s.run.binding == b && s.run.trace && !series.used.insert(s.register.handle.clone()) {
+            l.faults.push("reused tape")
+            rejected.push(originals.len() - 1)
+        }
+        let seen = Set.new<str>()
+        for raw in s.receipts {
+            if raw.len() <= LIMIT && !seen.insert(raw.clone()) { continue }
+            let frames = l.originals.len()
+            let before = l.observations.len()
+            observe(mut l, raw)
+            // Keep the original and its slot even when refusing credit. A bad
+            // frame must not shift the sequence of a later witnessed write.
+            if frames == l.originals.len() { l.faults.push("receipt repeated outside mode") }
+            if before == l.observations.len() { continue }
+            if !series.used.insert(l.observations[before].observation.clone()) {
+                if (try l.observations.pop()) is .Err(_) { fail problem("observation slot") }
+                l.faults.push("stale observation")
+            } else if l.observations[before].mode != s.run.mode {
+                // observe validated the frame's own slot. A conflicting
+                // completion neither revokes it nor lends it another mode.
+                l.faults.push("receipt mode mismatch")
+            }
+        }
+    }
+    TraceArm { ledger: l, end, samples: originals, rejected }
+}
+
+priv fn position(steps: Vec<Step>, id: str) -> u64 {
+    for i in 0..steps.len() { if steps[i].id == id { return i } }
+    steps.len()
+}
+
+// Check the entire graph, including unexpected events and disconnected
+// components. A forward edge in an acyclic tape is a behavioral inversion.
+priv fn graph_error(steps: Vec<Step>) -> str {
+    let ids = Set.new<str>()
+    for s in steps {
+        if !token(s.id) || !ids.insert(s.id.clone()) { return "invalid or duplicate sequence" }
+    }
+    for s in steps {
+        let seen = Set.new<str>()
+        for p in s.parents {
+            if !ids.contains(p) { return "missing parent" }
+            if !seen.insert(p.clone()) { return "duplicate parent" }
+        }
+    }
+    let done = Set.new<str>()
+    for _ in 0..steps.len() {
+        let before = done.len()
+        for s in steps {
+            let ready = true
+            for p in s.parents { if !done.contains(p) { ready = false } }
+            if ready { let _ = done.insert(s.id.clone()) }
+        }
+        if done.len() == steps.len() { break }
+        if done.len() == before { return "causal cycle" }
+    }
+    ""
+}
+
+priv fn ancestors(steps: Vec<Step>, id: str) -> Set<str> {
+    let parents = Set.new<str>()
+    for _ in 0..steps.len() {
+        let before = parents.len()
+        for s in steps {
+            if s.id == id || parents.contains(s.id) {
+                for p in s.parents { let _ = parents.insert(p.clone()) }
+            }
+        }
+        if parents.len() == before { break }
+    }
+    parents
+}
+
+priv fn outcome(steps: Vec<Step>, a: Assertion) -> str {
+    let result = "absent"
+    for i in 0..steps.len() {
+        let s = steps[i].clone()
+        if s.fact.operation != a.effect { continue }
+        if a.predicate == "never" { return "seen" }
+        if result != "absent" { return "repeated" }
+        result = if position(steps, a.after) < i && ancestors(steps, s.id).contains(a.after) { "once-after" } else { "before" }
+    }
+    result
+}
+
+priv fn valid_spec(spec: TraceSpec, l: Ledger) -> bool {
+    if spec.version != "causal-v1" || spec.scope != l.scope || !graph_error(spec.steps).is_empty() { return false }
+    for action in l.scenario.actions { if position(spec.steps, action) == spec.steps.len() { return false } }
+    for i in 0..spec.steps.len() {
+        for p in spec.steps[i].parents { if position(spec.steps, p) >= i { return false } }
+    }
+    for mode in l.scenario.modes {
+        for a in mode.assertions { if violates(a, outcome(spec.steps, a)) { return false } }
+    }
+    true
+}
+
+priv fn valid_register(r: Register) -> bool {
+    let names = Set.new<str>()
+    let roles = Set.new<str>()
+    for n in r.names {
+        if !token(n.role) || !roles.insert(n.role.clone()) || !names.insert(n.raw.clone()) { return false }
+        match n.field {
+            "root" => { if !n.raw.starts_with("/tmp/") || !token(n.raw[5..n.raw.len()]) { return false } },
+            "session" | "lease" => { if !token(n.raw) { return false } },
+            "pid" => { if !unsigned(n.raw) || n.raw == "0" { return false } },
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn mapped(r: Register, field: str, raw: str) -> str {
+    for n in r.names { if n.field == field && n.raw == raw { return n.role.clone() } }
+    ""
+}
+
+priv fn normalized_path(r: Register, path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 4 || parts[0] != "" || parts[1] != "tmp" { return "" }
+    let result = mapped(r, "root", "/tmp/${parts[2]}")
+    if result.is_empty() { return "" }
+    for i in 3..parts.len() {
+        if !token(parts[i]) { return "" }
+        result.push("/${parts[i]}")
+    }
+    result
+}
+
+// No inferred substitutions: use the independent allocation record throughout
+// a mode, including parent references. Never subtract before checking range.
+priv fn normalize(r: Register, mut steps: Vec<Step>, mut invalid: Vec<str>) {
+    for s in mut steps {
+        let f = s.fact.clone()
+        f.path = normalized_path(r, f.path)
+        f.session = mapped(r, "session", f.session)
+        f.parent = mapped(r, "session", f.parent)
+        f.lease = mapped(r, "lease", f.lease)
+        f.pid = mapped(r, "pid", f.pid)
+        if f.ns < r.origin || f.path.is_empty() || f.session.is_empty() || f.parent.is_empty() ||
+            f.lease.is_empty() || f.pid.is_empty() {
+            // Don't collapse two unrecognized values to the same sentinel.
+            invalid.push(s.id.clone())
+            continue
+        }
+        f.ns = f.ns - r.origin
+        s.fact = f
+    }
+}
+
+priv fn reversed_edges(steps: Vec<Step>, index: u64) -> Vec<str> {
+    let reversed = Vec.new<str>()
+    for p in steps[index].parents {
+        if position(steps, p) >= index { reversed.push(p.clone()) }
+    }
+    reversed
+}
+
+// Compare both directions by stable occurrence, never by wall clock or
+// vector position. Ignore order only where there is no causal edge.
+priv fn differences(left: Vec<Step>, right: Vec<Step>, left_invalid: Vec<str>, right_invalid: Vec<str>) -> Vec<str> {
+    let changed = Vec.new<str>()
+    for i in 0..left.len() {
+        let j = position(right, left[i].id)
+        // Failed transformations retain raw values, not role names. Even
+        // byte equality cannot identify a raw token with a normalized role.
+        if j == right.len() || left_invalid.contains(left[i].id) != right_invalid.contains(left[i].id) ||
+            left[i] != right[j] || reversed_edges(left, i) != reversed_edges(right, j) {
+            changed.push(left[i].id.clone())
+        }
+    }
+    for s in right { if position(left, s.id) == left.len() { changed.push(s.id.clone()) } }
+    changed.sort()
+    changed
+}
+
+// Project onto the frozen partial order. Extra effects inherit their observed
+// predecessors. Display order is not a tie breaker for causal precedence.
+priv fn frontier(spec: TraceSpec, left: Vec<Step>, right: Vec<Step>, changed: Vec<str>) -> Vec<str> {
+    let first = Vec.new<str>()
+    for id in changed {
+        let prior = if position(spec.steps, id) < spec.steps.len() { ancestors(spec.steps, id) }
+            else if position(right, id) < right.len() { ancestors(right, id) }
+            else { ancestors(left, id) }
+        let earliest = true
+        for other in changed { if prior.contains(other) { earliest = false } }
+        if earliest { first.push(id.clone()) }
+    }
+    first.sort()
+    first
+}
+
+priv fn checked_tape(s: Sample) -> Vec<Step> fails { Invalid } {
+    if s.raw.len() > LIMIT { fail problem("oversized tape") }
+    let .Ok(t) = try std.json.decode<Tape>(s.raw) else { fail problem("malformed tape") }
+    if std.json.encode(t) != s.raw { fail problem("noncanonical tape") }
+    if t.scope != s.run.scope || t.binding != s.run.binding || t.mode != s.run.mode || !token(t.handle) || t.handle != s.register.handle {
+        fail problem("tape identity mismatch")
+    }
+    let fault = graph_error(t.events)
+    if !fault.is_empty() { fail problem(fault) }
+    t.events
+}
+
+// Keep every changed ID, but don't charge a single witnessed defect twice
+// (notably when #34 has frozen exactly that reference failure).
+priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: Vec<Receipt>, mut charged: Set<str>) -> bool {
+    let i = position(expected, key)
+    let j = position(events, key)
+    for o in witnessed {
+        if j == events.len() {
+            if o.actual == "absent" && expected[i].fact.operation == o.effect { return true }
+        } else if events[j].fact.operation == o.effect {
+            if i == expected.len() && (o.actual == "seen" || o.actual == "repeated") {
+                // A single #34 finding covers only one extra occurrence.
+                return charged.insert(o.assertion.clone())
+            }
+            if i < expected.len() && o.actual == "before" && events[j] == expected[i] { return true }
+        }
+    }
+    false
+}
+
+priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
+    let l = arm.ledger.clone()
+    let modes = Vec.new<ModeDiff>()
+    let violations = Vec.new<str>()
+    let rejected = arm.rejected.clone()
+    if l.binding.arm != role || !valid_spec(spec, l) {
+        l.faults.push("invalid trace contract or arm")
+    } else {
+        for i in 0..arm.samples.len() {
+            if arm.rejected.contains(i) { continue }
+            let s = arm.samples[i].clone()
+            let id = s.run.mode.clone()
+            if s.run.scope != l.scope || s.run.binding != l.binding { continue }
+            let required = false
+            for mode in l.scenario.modes { if mode.id == id { required = true } }
+            if !required { continue }
+            if !s.run.trace {
+                if !s.raw.is_empty() { l.faults.push("$id: unexpected tape") }
+                continue
+            }
+            let events = checked_tape(s) catch { Invalid { field, .. } => {
+                rejected.push(i)
+                l.faults.push("$id: $field")
+                continue
+            } }
+            // Check the independent assertion frames against the raw actions.
+            // An omitted observation stays unchecked under #34; don't invent it.
+            let witnessed = Vec.new<Receipt>()
+            for o in l.observations {
+                if o.mode != id { continue }
+                let .Some(a) = assertion_at(l.scenario, id, o.assertion) else { continue }
+                if outcome(events, a) != o.actual { l.faults.push("$id/${o.assertion}: inconsistent observation") }
+                else if violates(a, o.actual) { witnessed.push(o.clone()) }
+            }
+            if !valid_register(s.register) {
+                l.faults.push("$id: invalid allocation register")
+                continue
+            }
+            let invalid = Vec.new<str>()
+            normalize(s.register, mut events, mut invalid)
+            let changed = differences(spec.steps, events, [], invalid)
+            let charged = Set.new<str>()
+            for key in changed {
+                // An extra occurrence has no frozen counterpart. Even when
+                // its presence is accounted for, its declared edges still bind.
+                if position(spec.steps, key) == spec.steps.len() {
+                    for parent in reversed_edges(events, position(events, key)) {
+                        violations.push("$id/$key: before $parent")
+                    }
+                }
+                if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed, mut charged) {
+                    violations.push("$id/$key: trace divergence")
+                }
+            }
+            let first = frontier(spec, spec.steps, events, changed)
+            modes.push(ModeDiff { mode: id, normalized: events, invalid, changed, first })
+        }
+    }
+    Judgment { report: conclude_with(l, arm.end, violations, rejected), modes }
+}
+
+priv fn comparable(j: Judgment) -> bool {
+    j.report.evidence == "COMPLETE" && j.report.ledger.faults.is_empty() &&
+        j.modes.len() == j.report.ledger.scenario.modes.len()
+}
+
+// The two collections may have separate Runner histories. Never let a
+// candidate borrow a reference observation even across that boundary.
+priv fn disjoint(left: TraceArm, right: TraceArm) -> TraceArm {
+    let used = Set.new<str>()
+    for s in left.samples { if s.run.trace { let _ = used.insert(s.register.handle.clone()) } }
+    for o in left.ledger.observations { let _ = used.insert(o.observation.clone()) }
+    let arm = right.clone()
+    let overlap = left.ledger.binding.instance == right.ledger.binding.instance
+    for i in 0..right.samples.len() {
+        if right.samples[i].run.trace && used.contains(right.samples[i].register.handle) {
+            arm.rejected.push(i)
+            overlap = true
+        }
+    }
+    arm.ledger.observations.clear()
+    for o in right.ledger.observations {
+        if used.contains(o.observation) { overlap = true }
+        else { arm.ledger.observations.push(o.clone()) }
+    }
+    if overlap { arm.ledger.faults.push("overlapping arm evidence") }
+    arm
+}
+
+priv fn compare_traces(spec: TraceSpec, left: TraceArm, right: TraceArm) -> Comparison {
+    let reference = judge(spec, left, "reference")
+    let candidate = judge(spec, disjoint(left, right), "candidate")
+    let compared = comparable(reference) && comparable(candidate)
+    let delta = Vec.new<str>()
+    let first = Vec.new<str>()
+    if compared {
+        for a in reference.modes {
+            for b in candidate.modes {
+                if a.mode != b.mode { continue }
+                let changed = differences(a.normalized, b.normalized, a.invalid, b.invalid)
+                for key in changed { delta.push("${a.mode}/$key") }
+                for key in frontier(spec, a.normalized, b.normalized, changed) { first.push("${a.mode}/$key") }
+            }
+        }
+        delta.sort()
+        first.sort()
+    }
+    Comparison { reference, candidate, compared, delta, first }
+}

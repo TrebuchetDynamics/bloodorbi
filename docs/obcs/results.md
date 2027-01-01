@@ -5,8 +5,9 @@ Generation Zero · existing ORBI only · [#34](https://github.com/TrebuchetDynam
 after [bootstrap](../verification.md#clean-run). The [native controls](../../obcs/results_tests.blood)
 exercise the [package-local ledger](../../obcs/results.blood) with synthetic
 independent observations. `register` and `compare` still check manifests only.
-No real invocation, trace comparator, approval service, candidate match,
-qualification, adaptation decision (#425) or handover is provided.
+The [trace comparator](#compare-synthetic-traces) is local and synthetic.
+No real invocation, approval service, candidate match, qualification,
+adaptation decision (#425) or handover is provided.
 
 ## What is bound before a run
 
@@ -86,9 +87,112 @@ or failure causes on valid fresh repeats yield **FLAKY**, not last-pass wins.
 Incomparable or invalid pairs give **ERROR**. Retain each attempt; no retry
 policy, percentages or exclusions are inferred.
 
+## Compare synthetic traces
+
+[#37](https://github.com/TrebuchetDynamics/bloodorbi/issues/37) · P2 / J2
+proposed **EXTENDED**. After bootstrap, from the repository root:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
+```
+
+Expect 15 executed and passed. These [controls](../../obcs/traces_tests.blood)
+exercise the [package-local comparator](../../obcs/traces.blood), not a new
+CLI or a candidate. The predecessor's review gate is not a protected
+qualification campaign. `two-assignments` (P2 revision 1, J2 reconciliation)
+starts with pending H and two isolated leases. In both cold and warm modes,
+read either assignment first. Cancel and drain A before returning capacity;
+B's independent verification and A's new ownership epoch must precede or
+bind the single merge of H. No other write. The critical fixture freezes
+relative times (cancel at 2 ns, return at 3, verify then merge at 4), a
+20 ns run bound, observer receipts and clean teardown. These are synthetic
+clock values. The reference description is not the expected event graph.
+
+1. Freeze one `TraceSpec` outside either arm's writes: exact #34 `Scope`,
+   `causal-v1` and the ordered list of expected `Step`s for every required
+   mode. A step ID is a stable occurrence key. `parents` names its direct
+   prerequisites in declared order. The event vector is observation order,
+   not a timestamp sort. Revisions of the graph or normalization policy need
+   a separate [oracle decision](README.md#decision-register-v1).
+2. Use one `new_series()` and `collect_arm` independently for reference and
+   candidate. The evaluator supplies the manifest, profile, approvals, fresh
+   binding and execution state. Retain the returned `TraceArm`s privately.
+   Each evaluator-owned `Sample` holds the original `ModeRun`, independent
+   #34 receipt frames, allocation register and canonical Blood JSON `Tape`
+   (1–16,384 bytes, exact scope, binding, mode, capture handle and events).
+   The register associates that physical capture with the observer's
+   allocations and clock origin. Never construct a sample from program
+   output, or accept a decoded `AttemptReport` as evidence. Custody is a
+   synthetic input here, not authentication or a cross-process replay store.
+   A second delivery of the same frame in its mode or of the identical
+   sample is harmless. Require distinct handles even for identical actions.
+   On `stale observation`, `reused tape` or `tape identity mismatch`, restore
+   custody and collect fresh evidence; never rewrite an arm or mode.
+   A rejected tape cannot establish coverage or prove absence, even if the
+   original completion claimed a trace. Independent receipt slots survive a
+   damaged completion, including positive evidence of forbidden effects.
+   `receipt mode mismatch` is an evaluator fault. Keep the receipt in its
+   original mode and recollect the conflicting record; do not retag it.
+3. `compare_traces` checks each arm against the spec before comparing roles.
+   Validate **all** vertices (including extras) for duplicate identities,
+   missing or duplicate parents and cycles before applying any mapping.
+   Repair the observer on a graph error; do not sort away a reversed edge.
+   The register is one bijection for the whole tape, not inferred from the
+   first matching action. Inspect `samples` beside `modes[].normalized`:
+
+| causal-v1 field | Allowed | Denied |
+| --- | --- | --- |
+| Ephemeral root | Registered `/tmp/<token>` prefix to stable root role, same token segments below | `..`, prefix lookalikes or a different suffix |
+| Allocated IDs | Distinct leased and session tokens to corresponding roles, including parent references | Collapsed leases or exchanging parent sessions |
+| PID | Positive decimal PID to the same process role | One PID standing in for two processes |
+| Monotonic ns | Subtract the registered origin once from each reading | Underflow, drift or a delayed cancellation |
+
+   All other event fields compare literally, including actor, head, grant,
+   payload, worker and epoch. Preserve repeated operations under distinct IDs;
+   unknown fields are errors. IDs in `modes[].invalid` retain raw facts,
+   never equated to normalized roles even when the strings match. Look at
+   both #34 reports, not just `delta`. A frozen reference violation accounts
+   for at most one extra occurrence. Further writes and reversed dependencies
+   on the same write remain unexpected, even at identical timestamps.
+   `changed` lists each arm's divergent IDs. `first` retains **all** minimal
+   ones under the frozen dependencies (observed parents for extras), sorted
+   for display. When `compared` is true the pair also lists mode-qualified
+   differences and their frontier. Replay `compare_traces` on the same
+   originals, not a regenerated expectation. An empty difference is not a
+   verdict: two forbidden writes can agree and still fail both arms.
+
+For example, swapping the independent reads leaves no difference. Reversing
+verify and merge at the same instant gives `FAIL`, `cold/publish: before`;
+restore the verification fence and rerun. A missing leaf on a complete tape
+is a failure; a missing tape (`trace=false`, empty raw input) alone is
+`BLOCKED` / `INCONCLUSIVE`. An unchecked mandatory predicate is `ERROR`.
+A broken register after complete collection gives `ERROR` / `COMPLETE`.
+A separately witnessed write survives even a cyclic graph. With no candidate,
+supply `not-run`, `candidate not available`, no samples: retain the reference
+result and `compared=false`. No parity or promotion follows.
+
 ## Delivery gate
 
-[PR #514](https://github.com/TrebuchetDynamics/bloodorbi/pull/514), run/attempt
+#37 run/attempt `b0625255`, Generation Zero, base
+`d516ff175437e40bdd08373aa092669cf9b1fedd`, model/cost unknown. #34
+[green check](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53056341038/job/164290432413)
+and [review](https://github.com/TrebuchetDynamics/bloodorbi/issues/34#issuecomment-8268234650)
+on `a97fdfbfbc0b00d2d5c0218ca97aed3c214be822`, identical merge tree
+`84dcfab0393392dee3400c0c5414742096618c94`, no ledger reversal through this
+base and through review base `bf4d3200191750771c9b6efd05603935c585f13b`.
+
+**ODO-0009:** the 08:50:32 UTC pass on [PR #540](https://github.com/TrebuchetDynamics/bloodorbi/pull/540)
+covers only `db268f61580774c6cecf0e2f71c2dbd212dc3883`. After #539, the
+[combined head replay](https://github.com/TrebuchetDynamics/bloodorbi/pull/540#issuecomment-8277399855)
+at `cc3b3c0f657d67178082da56bd6c7c5884f3972a` identified two gaps. Adding
+both controls to the focused command above before the fix reproduced both
+(13/15, exit 1): a damaged mode hid `cold/protect: seen`, and a known write
+before `publish` counted only as the expected defect. Require both causes
+for the latter and the independent write plus evaluator fault for the former.
+Link the marked Runner PR to the tested head, independent checks, direct
+review and merge before owner admission; repeat on any changed head.
+
+#34 [PR #514](https://github.com/TrebuchetDynamics/bloodorbi/pull/514), run/attempt
 `d7ae2da5`, base `6c3d7b8e3f702a124623f23d94c2fefd38229df2`,
 model/cost unknown. Verified #31 [PR #510](https://github.com/TrebuchetDynamics/bloodorbi/pull/510),
 [green check](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53021001113)

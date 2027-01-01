@@ -89,7 +89,10 @@ Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
 [registry_tests.blood](../../obcs/registry_tests.blood) checks coverage and history.
 [results.blood](../../obcs/results.blood) records independent synthetic
 [attempt outcomes](../obcs/results.md); [results_tests.blood](../../obcs/results_tests.blood)
-exercises the ledger without an adapter. [manifest.blood](../../obcs/manifest.blood)
+exercises the ledger without an adapter. [traces.blood](../../obcs/traces.blood)
+compares [scoped causal observations](../obcs/results.md#compare-synthetic-traces);
+[traces_tests.blood](../../obcs/traces_tests.blood) replays synthetic arms only.
+[manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
 uses synthetic custody only. The suite must build without `bloodorbi/`
 present. Live evaluation remains planned.
@@ -277,7 +280,9 @@ obcs/package.lock
 obcs/registry.blood
 obcs/registry_tests.blood
 obcs/results.blood
-obcs/results_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
+obcs/results_tests.blood
+obcs/traces.blood
+obcs/traces_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
 }
 inventory
 timeout 60 scripts/blood run --offline docs/architecture/check.blood
@@ -290,7 +295,7 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood; do
+  for file in obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood; do
     mv "$file" held
     git add -u obcs
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -308,9 +313,9 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require five
-`Recheck the package inventory` refusals (missing ledger, validator or
-validator tests, extra application or suite file). Blood requires ten named
+Expect exit 0 and `Layout and both routes checked`. Require seven
+`Recheck the package inventory` refusals (missing ledger, validator,
+comparator or either of the latter two test files, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
 unapproved input, missing verification, broken file and broken anchor.

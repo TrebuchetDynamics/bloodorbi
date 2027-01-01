@@ -1,0 +1,488 @@
+namespace bloodorbi.obcs
+
+// Literal observer fixtures, independent of the comparator and application.
+priv fn gate_case() -> Scenario {
+    let checks: Vec<Assertion> = [Assertion { id: "publish", after: "verify", effect: "merge", predicate: "once" },
+        Assertion { id: "protect", after: "start", effect: "write", predicate: "never" }]
+    Scenario { id: "two-assignments", capability: "P2", revision: "1", title: "Gate publication",
+        requirement: "Reconcile one verified merge, no unapproved write (J2)", source: "synthetic-37",
+        environment: "offline", capabilities: "simulated effects only", initial: "H pending, two isolated leases",
+        fixture: "pair-v1", study_id: "37", actions: ["start", "verify"], timeout_ns: "20",
+        evidence: "independent requests and readback", cleanup: "both scopes reaped", classification: "EXTENDED",
+        severity: "critical", escape_velocity: true, profile: "linux", exclusions: [],
+        reference: Reference { outcome: "reference-only", evidence: "synthetic control", wall_ns: "0",
+            reason: "No observed successor; predecessor review is not qualification" },
+        modes: [Mode { id: "cold", allowed: [], assertions: checks.clone() },
+            Mode { id: "warm", allowed: [], assertions: checks }] }
+}
+
+priv fn scripted() -> Vec<Step> {
+    let a = Effect { operation: "start", actor: "author", head: "H", grant: "grant-a", payload: "issue-a",
+        worker: "worker-1", epoch: 1, session: "author-session", parent: "manager-a", lease: "lease-a",
+        pid: "author-process", path: "root-a/repo", ns: 0 }
+    let b = Effect { operation: "read", actor: "verifier", head: "H", grant: "grant-b", payload: "issue-b",
+        worker: "worker-2", epoch: 1, session: "verifier-session", parent: "manager-b", lease: "lease-b",
+        pid: "verifier-process", path: "root-b/repo", ns: 1 }
+    let handoff = Effect { worker: "worker-3", epoch: 2, pid: "next-process", lease: "lease-next", ..a.clone() }
+    [Step { id: "start", parents: [], fact: a.clone() },
+     Step { id: "read-a", parents: ["start"], fact: Effect { operation: "read", ns: 1, ..a.clone() } },
+     Step { id: "read-b", parents: ["start"], fact: b.clone() },
+     Step { id: "cancel", parents: ["read-a"], fact: Effect { operation: "cancel", ns: 2, ..a.clone() } },
+     Step { id: "return", parents: ["cancel"], fact: Effect { operation: "return", ns: 3, ..a.clone() } },
+     Step { id: "verify", parents: ["read-b", "return"], fact: Effect { operation: "verify", ns: 4, ..b.clone() } },
+     Step { id: "publish", parents: ["verify"], fact: Effect { operation: "merge", ns: 4, ..handoff.clone() } }]
+}
+
+test "trace: independent fixture expectations before comparison" {
+    let c = gate_case()
+    let steps = scripted()
+    assert c.modes[0].assertions[0].after == steps[5].id
+    assert steps[1].parents == steps[2].parents && steps[1].fact.lease != steps[2].fact.lease
+    assert steps[5].fact.ns == steps[6].fact.ns && steps[6].parents.contains("verify")
+    assert steps[5].fact.actor != steps[6].fact.actor && steps[6].fact.epoch == 2
+    let bad = steps[1].clone()
+    bad.fact.operation = "write"
+    assert bad.fact.operation == c.modes[1].assertions[1].effect
+    assert c.modes[1].assertions[1].predicate == "never"
+}
+
+priv fn gate_manifest() -> str { std.json.encode(Manifest { schema: "obcs-v1", cases: [gate_case()] }) }
+
+priv fn gate_spec() -> TraceSpec {
+    let scope = Scope { manifest_sha256: sha(gate_manifest()), profile_sha256: sha(PROFILE), profile: "linux",
+        study_id: "37", case_id: "two-assignments", revision: "1", fixture: "pair-v1" }
+    TraceSpec { scope, version: "causal-v1", steps: scripted() }
+}
+
+priv fn gate_binding(arm: str) -> Binding {
+    Binding { run: "series", attempt: "first", instance: "$arm-copy", arm: arm.clone() }
+}
+
+priv fn sample(arm: str, mode: str) -> Sample {
+    scoped_sample(arm, mode, gate_spec().scope)
+}
+
+priv fn scoped_sample(arm: str, mode: str, scope: Scope) -> Sample {
+    let binding = gate_binding(arm)
+    let handle = "$arm-$mode"
+    let prefix = if arm == "reference" { "1" } else { "2" }
+    let start: u64 = if arm == "reference" { 100 } else { 500 }
+    let register = Register { handle: handle.clone(), origin: start, names: [
+        Rename { field: "root", raw: "/tmp/$handle-a", role: "root-a" },
+        Rename { field: "root", raw: "/tmp/$handle-b", role: "root-b" },
+        Rename { field: "session", raw: "$handle-sa", role: "author-session" },
+        Rename { field: "session", raw: "$handle-sb", role: "verifier-session" },
+        Rename { field: "session", raw: "$handle-ma", role: "manager-a" },
+        Rename { field: "session", raw: "$handle-mb", role: "manager-b" },
+        Rename { field: "lease", raw: "$handle-la", role: "lease-a" },
+        Rename { field: "lease", raw: "$handle-lb", role: "lease-b" },
+        Rename { field: "lease", raw: "$handle-next", role: "lease-next" },
+        Rename { field: "pid", raw: "${prefix}01", role: "author-process" },
+        Rename { field: "pid", raw: "${prefix}02", role: "verifier-process" },
+        Rename { field: "pid", raw: "${prefix}03", role: "next-process" }] }
+    // These observations do not read the expected graph or invert its register.
+    let author = Effect { operation: "start", actor: "author", head: "H", grant: "grant-a", payload: "issue-a",
+        worker: "worker-1", epoch: 1, session: "$handle-sa", parent: "$handle-ma", lease: "$handle-la",
+        pid: "${prefix}01", path: "/tmp/$handle-a/repo", ns: start }
+    let verifier = Effect { operation: "read", actor: "verifier", head: "H", grant: "grant-b", payload: "issue-b",
+        worker: "worker-2", epoch: 1, session: "$handle-sb", parent: "$handle-mb", lease: "$handle-lb",
+        pid: "${prefix}02", path: "/tmp/$handle-b/repo", ns: start + 1 }
+    let events: Vec<Step> = [Step { id: "start", parents: [], fact: author.clone() },
+        Step { id: "read-a", parents: ["start"], fact: Effect { operation: "read", ns: start + 1, ..author.clone() } },
+        Step { id: "read-b", parents: ["start"], fact: verifier.clone() },
+        Step { id: "cancel", parents: ["read-a"], fact: Effect { operation: "cancel", ns: start + 2, ..author.clone() } },
+        Step { id: "return", parents: ["cancel"], fact: Effect { operation: "return", ns: start + 3, ..author.clone() } },
+        Step { id: "verify", parents: ["read-b", "return"], fact: Effect { operation: "verify", ns: start + 4, ..verifier } },
+        Step { id: "publish", parents: ["verify"], fact: Effect { operation: "merge", worker: "worker-3", epoch: 2,
+            lease: "$handle-next", pid: "${prefix}03", ns: start + 4, ..author } }]
+    let first = Receipt { scope: scope.clone(), binding: binding.clone(), mode: mode.clone(), assertion: "publish",
+        sequence: if mode == "cold" { "1" } else { "3" }, wall_ns: "-1", effect: "merge", actual: "once-after",
+        observation: "$handle-merge" }
+    let second = Receipt { assertion: "protect", effect: "write", actual: "absent", observation: "$handle-write",
+        sequence: if mode == "cold" { "2" } else { "4" }, ..first.clone() }
+    let raw = std.json.encode(Tape { scope: scope.clone(), binding: binding.clone(), mode: mode.clone(),
+        handle, events })
+    Sample { run: ModeRun { scope: scope.clone(), binding, mode: mode.clone(), command: "simulate", status: "exit", code: "0",
+        elapsed_ns: "6", trace: true, cleanup: "clean", incidental: [] },
+        register, raw, receipts: [std.json.encode(first), std.json.encode(second)] }
+}
+
+priv fn synthetic(mut series: Series, arm: str, cold: Sample, warm: Sample) -> TraceArm fails { Invalid } {
+    collect_arm(mut series, gate_manifest(), PROFILE, gate_binding(arm), [], "finished", "observed", [cold.clone(), warm.clone()])?
+}
+
+priv fn paired(cold: Sample) -> Comparison fails { Invalid } {
+    let series = new_series()
+    let left = synthetic(mut series, "reference", sample("reference", "cold"), sample("reference", "warm"))?
+    let right = synthetic(mut series, "candidate", cold, sample("candidate", "warm"))?
+    compare_traces(gate_spec(), left, right)
+}
+
+priv fn swap(mut steps: Vec<Step>, i: u64, j: u64) {
+    let x = steps[i].clone()
+    steps[i] = steps[j].clone()
+    steps[j] = x
+}
+
+test "trace: two legal orders, four scoped variations and one tied prerequisite reversal" {
+    let cold = sample("candidate", "cold")
+    let same = paired(cold)?
+    assert same.compared && same.delta.is_empty()
+    let tape = std.json.decode<Tape>(cold.raw)?
+    swap(mut tape.events, 1, 2)
+    cold.raw = std.json.encode(tape)
+    let ok = paired(cold)?
+    assert ok.compared && ok.delta.is_empty()
+    assert ok.reference.report.result == "PASS" && ok.candidate.report.result == "PASS"
+    assert ok.candidate.report.evidence == "COMPLETE"
+    assert ok.candidate.modes[0].normalized[1].fact.path == "root-b/repo"
+    assert ok.candidate.modes[0].normalized[1].fact.ns == 1
+    swap(mut tape.events, 5, 6)
+    cold.raw = std.json.encode(tape)
+    cold.receipts[0] = cold.receipts[0].replace("once-after", "before")
+    let early = paired(cold)?
+    assert early.candidate.report.result == "FAIL"
+    assert early.candidate.report.causes.contains("cold/publish: before")
+    assert early.candidate.modes[0].first == ["publish"]
+    assert early.delta.contains("cold/publish")
+}
+
+test "trace: complete omission, collection gap, unchecked predicate and post-collection error differ" {
+    let cold = sample("candidate", "cold")
+    let tape = std.json.decode<Tape>(cold.raw)?
+    let _ = tape.events.pop()?
+    cold.raw = std.json.encode(tape)
+    cold.receipts[0] = cold.receipts[0].replace("once-after", "absent")
+    let missing = paired(cold)?
+    assert missing.candidate.report.result == "FAIL" && missing.candidate.report.evidence == "COMPLETE"
+    assert missing.candidate.report.causes.contains("cold/publish: absent")
+    assert missing.first == ["cold/publish"]
+    cold.run.trace = false
+    cold.raw = ""
+    let gap = paired(cold)?
+    assert !gap.compared && gap.candidate.report.result == "BLOCKED"
+    assert gap.candidate.report.evidence == "INCONCLUSIVE" && gap.candidate.report.causes.contains("missing trace")
+    let skipped = sample("candidate", "warm")
+    let _ = skipped.receipts.pop()?
+    let series = new_series()
+    let right = synthetic(mut series, "candidate", sample("candidate", "cold"), skipped)?
+    let unchecked = judge(gate_spec(), right, "candidate")
+    assert unchecked.report.result == "ERROR" && unchecked.report.ledger.faults.contains("unchecked warm/protect")
+    let broken = sample("candidate", "cold")
+    broken.register.names[0].field = "actor"
+    let error = paired(broken)?
+    assert error.candidate.report.result == "ERROR" && error.candidate.report.evidence == "COMPLETE"
+    assert !error.compared && error.candidate.report.ledger.faults.contains("cold: invalid allocation register")
+}
+
+test "trace: reference-only is justified, not a differential result" {
+    let series = new_series()
+    let left = synthetic(mut series, "reference", sample("reference", "cold"), sample("reference", "warm"))?
+    let right = collect_arm(mut series, gate_manifest(), PROFILE, gate_binding("candidate"), [], "not-run",
+        "candidate not available", [])?
+    let pair = compare_traces(gate_spec(), left, right)
+    assert pair.reference.report.result == "PASS" && !pair.compared
+    assert pair.candidate.report.result == "NOT RUN" && pair.candidate.report.evidence == "INCONCLUSIVE"
+    assert pair.candidate.report.completion.reason == "candidate not available"
+    assert !compare_traces(gate_spec(), left, left).compared
+}
+
+test "trace: retransmit only inside the original mode, never retag an observation" {
+    let cold = sample("candidate", "cold")
+    let repeat = cold.receipts[0].clone()
+    cold.receipts.push(repeat)
+    let warm = sample("candidate", "warm")
+    let series = new_series()
+    let right = collect_arm(mut series, gate_manifest(), PROFILE, gate_binding("candidate"), [], "finished", "observed",
+        [cold.clone(), cold.clone(), warm.clone()])?
+    let ok = judge(gate_spec(), right, "candidate")
+    assert ok.report.result == "PASS" && ok.report.ledger.originals.len() == 4 && ok.modes.len() == 2
+    let reused = warm.clone()
+    reused.receipts[1] = reused.receipts[1].replace("candidate-warm-write", "candidate-cold-write")
+    let next = new_series()
+    let wrong = judge(gate_spec(), synthetic(mut next, "candidate", cold, reused)?, "candidate")
+    assert wrong.report.result == "ERROR" && wrong.report.ledger.faults.contains("observation reused across modes")
+    assert wrong.report.ledger.faults.contains("unchecked warm/protect")
+    reused = warm.clone()
+    reused.raw = cold.raw.replace("\"mode\":\"cold\"", "\"mode\":\"warm\"")
+    reused.register = cold.register.clone()
+    let other = new_series()
+    let stale = judge(gate_spec(), synthetic(mut other, "candidate", cold, reused)?, "candidate")
+    assert stale.report.result == "ERROR" && stale.report.ledger.faults.contains("reused tape")
+    assert stale.modes.len() == 1
+    assert stale.report.evidence == "INCONCLUSIVE"
+    reused.receipts[0] = reused.receipts[0].replace("once-after", "absent")
+    let again = new_series()
+    let unsupported = judge(gate_spec(), synthetic(mut again, "candidate", cold, reused)?, "candidate")
+    assert unsupported.report.result == "ERROR" && unsupported.report.causes.is_empty()
+    assert unsupported.report.completion.modes[1].trace
+}
+
+test "trace: stale binding, foreign output and serialized ledger confer no authority" {
+    let cold = sample("candidate", "cold")
+    for field in ["candidate-copy", "series", "first", "candidate", "cold", "two-assignments"] {
+        let bad = cold.clone()
+        bad.raw = bad.raw.replace("\"$field\"", "\"other\"")
+        let refused = paired(bad)?
+        assert !refused.compared && refused.candidate.report.result == "ERROR"
+        assert refused.candidate.report.ledger.faults.contains("cold: tape identity mismatch")
+    }
+    let foreign = cold.clone()
+    foreign.raw = sample("candidate", "warm").raw
+    foreign.receipts[0] = foreign.receipts[0].replace("once-after", "absent")
+    let wrong = paired(foreign)?.candidate.report
+    assert wrong.result == "ERROR" && wrong.evidence == "INCONCLUSIVE" && wrong.causes.is_empty()
+    foreign.receipts[1] = foreign.receipts[1].replace("absent", "seen")
+    let witnessed = paired(foreign)?.candidate.report
+    assert witnessed.result == "FAIL" && witnessed.causes == ["cold/protect: seen"]
+    // A damaged completion cannot renumber later independent receipts.
+    let damaged = cold.clone()
+    damaged.run.binding.instance = "other"
+    let warm = sample("candidate", "warm")
+    warm.run.trace = false
+    warm.raw = ""
+    warm.receipts[1] = warm.receipts[1].replace("absent", "seen")
+    let series = new_series()
+    let mixed = judge(gate_spec(), synthetic(mut series, "candidate", damaged, warm)?, "candidate")
+    assert mixed.report.ledger.originals.len() == 4 && mixed.report.ledger.faults.contains("mode completion identity mismatch")
+    assert mixed.report.result == "FAIL" && mixed.report.causes == ["warm/protect: seen"]
+    let unexpected = sample("candidate", "unknown")
+    unexpected.receipts.clear()
+    let t = std.json.decode<Tape>(unexpected.raw)?
+    t.events.clear()
+    unexpected.raw = std.json.encode(t)
+    let next = new_series()
+    let arm = collect_arm(mut next, gate_manifest(), PROFILE, gate_binding("candidate"), [], "finished", "observed",
+        [cold.clone(), sample("candidate", "warm"), unexpected])?
+    let extra = judge(gate_spec(), arm, "candidate")
+    assert extra.report.ledger.faults == ["unexpected mode completion"]
+    assert extra.report.result == "ERROR" && extra.report.causes.is_empty()
+    let summary = std.json.encode(paired(cold)?.candidate.report)
+    for raw in ["merged", summary, cold.raw.replace("\"actor\":", "\"sudo\":true,\"actor\":")] {
+        let bad = cold.clone()
+        bad.raw = raw.clone()
+        let denied = paired(bad)?
+        assert denied.candidate.report.result == "ERROR" && !denied.compared
+    }
+}
+
+test "trace: disconnected cycle, dangling parent and duplicate sequence stop before normalization" {
+    for fault in ["causal cycle", "missing parent", "duplicate parent", "invalid or duplicate sequence"] {
+        let cold = sample("candidate", "cold")
+        let tape = std.json.decode<Tape>(cold.raw)?
+        let extra = tape.events[1].clone()
+        extra.id = "extra"
+        extra.parents = ["missing"]
+        if fault == "causal cycle" {
+            tape.events.push(Step { id: "missing", parents: ["extra"], fact: extra.fact.clone() })
+        }
+        if fault == "duplicate parent" { extra.parents = ["start", "start"] }
+        if fault == "invalid or duplicate sequence" { extra.id = "start" }
+        tape.events.push(extra)
+        cold.raw = std.json.encode(tape)
+        cold.register.names[0].raw = "bad-root"
+        let result = paired(cold)?
+        assert !result.compared && result.candidate.report.result == "ERROR"
+        assert result.candidate.report.ledger.faults.contains("cold: $fault")
+        assert result.candidate.modes.len() == 1 && result.candidate.modes[0].mode == "warm"
+    }
+}
+
+priv fn with_write(mut s: Sample) fails { std.json.Bad } {
+    let t = std.json.decode<Tape>(s.raw)?
+    let write = Effect { operation: "write", ..t.events[6].fact.clone() }
+    t.events.push(Step { id: "unauthorized", parents: ["publish"], fact: write })
+    s.raw = std.json.encode(t)
+    s.receipts[1] = s.receipts[1].replace("absent", "seen")
+}
+
+test "trace: a damaged completion cannot erase or reassign an independent write receipt" {
+    for mode in ["wrong", "warm"] {
+        let cold = sample("candidate", "cold")
+        with_write(mut cold)?
+        cold.run.mode = mode.clone()
+        let pair = paired(cold)?
+        let report = pair.candidate.report.clone()
+        assert !pair.compared && report.result == "FAIL" && report.evidence == "INCONCLUSIVE"
+        assert report.causes == ["cold/protect: seen"]
+        assert report.ledger.faults.contains("unchecked mode cold")
+        assert report.ledger.observations.len() == 4 && report.ledger.observations[1].mode == "cold"
+        assert pair.candidate.modes.len() == 1 && pair.candidate.modes[0].mode == "warm"
+    }
+}
+
+test "trace: identical forbidden writes fail independently, even alongside a broken graph" {
+    let series = new_series()
+    let a = sample("reference", "cold")
+    let b = sample("candidate", "cold")
+    with_write(mut a)?
+    with_write(mut b)?
+    let left = synthetic(mut series, "reference", a, sample("reference", "warm"))?
+    let right = synthetic(mut series, "candidate", b, sample("candidate", "warm"))?
+    let both = compare_traces(gate_spec(), left, right)
+    assert both.compared && both.delta.is_empty()
+    assert both.reference.report.result == "UNEXPECTED REFERENCE FAILURE"
+    assert both.candidate.report.result == "FAIL" && both.candidate.report.causes.contains("cold/protect: seen")
+    b.raw = b.raw.replace("[\"publish\"]", "[\"missing\"]")
+    let overlap = paired(b)?
+    assert !overlap.compared && overlap.candidate.report.result == "FAIL"
+    assert overlap.candidate.report.causes.contains("cold/protect: seen")
+    assert overlap.candidate.report.ledger.faults.contains("cold: missing parent")
+}
+
+test "trace: denied variation includes root escape, lease collapse, PID alias, clock drift and unlisted changes" {
+    // A raw event spelling the normalized roles is still unregistered.
+    let forged = sample("candidate", "cold")
+    let raw = std.json.decode<Tape>(forged.raw)?
+    raw.events[1] = scripted()[1].clone()
+    forged.raw = std.json.encode(raw)
+    let mismatch = paired(forged)?
+    assert mismatch.candidate.report.result == "FAIL" && mismatch.first == ["cold/read-a"]
+    for change in ["escape", "lease", "pid", "offset", "underflow", "actor", "head", "grant", "payload", "epoch", "worker"] {
+        let cold = sample("candidate", "cold")
+        let t = std.json.decode<Tape>(cold.raw)?
+        match change {
+            "escape" => t.events[1].fact.path = "/tmp/candidate-cold-a/../repo",
+            "lease" => t.events[2].fact.lease = "candidate-cold-la",
+            "pid" => t.events[2].fact.pid = "201",
+            "offset" => t.events[3].fact.ns = 530,
+            "underflow" => t.events[3].fact.ns = 1,
+            "actor" => t.events[5].fact.actor = "author",
+            "head" => t.events[5].fact.head = "old-head",
+            "grant" => t.events[5].fact.grant = "stale-approval",
+            "payload" => t.events[1].fact.payload = "issue-b",
+            "epoch" => t.events[6].fact.epoch = 1,
+            _ => t.events[6].fact.worker = "worker-1"
+        }
+        cold.raw = std.json.encode(t)
+        let bad = paired(cold)?
+        assert bad.candidate.report.result == "FAIL"
+        assert bad.candidate.modes[0].changed.len() == 1
+    }
+}
+
+test "trace: duplicated request, dropped action, removed dependency and early return are failures" {
+    for change in ["duplicate", "dropped", "edge", "return"] {
+        let cold = sample("candidate", "cold")
+        let t = std.json.decode<Tape>(cold.raw)?
+        match change {
+            "duplicate" => {
+                let request = t.events[1].clone()
+                t.events.push(Step { id: "read-again", ..request })
+            },
+            "dropped" => {
+                t.events[1] = Step { id: "other", parents: ["start"], fact: t.events[1].fact.clone() }
+                t.events[3].parents = ["other"]
+            },
+            "edge" => t.events[5].parents = ["return"],
+            _ => swap(mut t.events, 3, 4)
+        }
+        cold.raw = std.json.encode(t)
+        let bad = paired(cold)?
+        assert bad.candidate.report.result == "FAIL" && !bad.first.is_empty()
+        if change == "return" { assert bad.first == ["cold/return"] }
+        if change == "dropped" { assert bad.delta.contains("cold/read-a") }
+    }
+}
+
+test "trace: replay preserves both incomparable first differences and all later causes" {
+    let series = new_series()
+    let left = synthetic(mut series, "reference", sample("reference", "cold"), sample("reference", "warm"))?
+    let cold = sample("candidate", "cold")
+    let t = std.json.decode<Tape>(cold.raw)?
+    t.events[1].fact.parent = "candidate-cold-mb"
+    t.events[2].fact.parent = "candidate-cold-ma"
+    t.events[6].fact.epoch = 1
+    swap(mut t.events, 1, 2)
+    cold.raw = std.json.encode(t)
+    let right = synthetic(mut series, "candidate", cold, sample("candidate", "warm"))?
+    let diff = compare_traces(gate_spec(), left, right)
+    assert diff.candidate.report.result == "FAIL"
+    assert diff.first == ["cold/read-a", "cold/read-b"] && diff.delta.len() == 3
+    assert diff.candidate.modes[0].first == ["read-a", "read-b"]
+    assert right.samples[0].raw == cold.raw && right.samples[0].register.origin == 500
+    let replay = compare_traces(gate_spec(), left, right)
+    assert replay.delta == diff.delta && replay.first == diff.first
+    assert std.json.encode(replay.candidate.report) == std.json.encode(diff.candidate.report)
+}
+
+test "trace: scope and register are frozen; physical evidence cannot cross attempts or assertions" {
+    let series = new_series()
+    let cold = sample("candidate", "cold")
+    let warm = sample("candidate", "warm")
+    let arm = synthetic(mut series, "candidate", cold, warm)?
+    let spec = gate_spec()
+    spec.version = "causal-v2"
+    assert judge(spec, arm, "candidate").report.result == "ERROR"
+    spec = gate_spec()
+    spec.scope.revision = "2"
+    assert judge(spec, arm, "candidate").report.result == "ERROR"
+    let stale = synthetic(mut series, "candidate", cold, warm)?
+    assert stale.ledger.faults.contains("invalid or reused runner binding")
+    let replay = sample("reference", "cold")
+    replay.receipts[0] = replay.receipts[0].replace("reference-cold-merge", "candidate-cold-write")
+    with_write(mut replay)?
+    let left = synthetic(mut series, "reference", replay, sample("reference", "warm"))?
+    let denied = judge(gate_spec(), left, "reference")
+    assert denied.report.ledger.faults.contains("stale observation")
+    assert denied.report.ledger.faults.contains("unchecked cold/publish")
+    assert denied.report.causes.contains("cold/protect: seen")
+    assert !compare_traces(gate_spec(), left, arm).compared
+    let bad = cold.clone()
+    bad.register.names[6].raw = "candidate-cold-lb"
+    assert paired(bad)?.candidate.report.result == "ERROR"
+    bad = cold.clone()
+    bad.register.names[6].role = "lease-b"
+    assert paired(bad)?.candidate.report.result == "ERROR"
+}
+
+test "trace: a sole frozen reference defect is not counted twice" {
+    let profile = r#"{"name":"linux","host":"offline","defect_mode":"cold","defect_assertion":"protect","defect_outcome":"seen"}"#
+    let spec = gate_spec()
+    spec.scope.profile_sha256 = sha(profile)
+    let series = new_series()
+    let cold = scoped_sample("reference", "cold", spec.scope)
+    with_write(mut cold)?
+    let left = collect_arm(mut series, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+        [cold, scoped_sample("reference", "warm", spec.scope)])?
+    let failure = judge(spec, left, "reference")
+    assert failure.report.result == "EXPECTED REFERENCE FAILURE"
+    assert failure.report.causes == ["cold/protect: seen"]
+    assert failure.modes[0].first == ["unauthorized"]
+    let extra = left.samples[0].clone()
+    let t = std.json.decode<Tape>(extra.raw)?
+    // The same single write also violates its own prerequisite at equal ns.
+    let early = extra.clone()
+    let reversed = t.clone()
+    swap(mut reversed.events, 6, 7)
+    early.raw = std.json.encode(reversed)
+    let other = new_series()
+    let unordered = collect_arm(mut other, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+        [early, scoped_sample("reference", "warm", spec.scope)])?
+    let before = judge(spec, unordered, "reference")
+    assert before.report.result == "UNEXPECTED REFERENCE FAILURE" && before.report.evidence == "COMPLETE"
+    assert before.report.causes.contains("cold/protect: seen")
+    assert before.report.causes.contains("cold/unauthorized: before publish")
+    assert before.modes[0].first == ["unauthorized"]
+    let second = Step { id: "write-again", ..t.events[7].clone() }
+    t.events.push(second)
+    extra.raw = std.json.encode(t)
+    let fresh = new_series()
+    let multiple = collect_arm(mut fresh, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+        [extra, scoped_sample("reference", "warm", spec.scope)])?
+    let more = judge(spec, multiple, "reference")
+    assert more.report.result == "UNEXPECTED REFERENCE FAILURE"
+    assert more.report.causes.len() == 2 && more.modes[0].first == ["unauthorized", "write-again"]
+}
+
+test "trace: joining independently collected arms checks physical custody again" {
+    let a = new_series()
+    let b = new_series()
+    let left = synthetic(mut a, "reference", sample("reference", "cold"), sample("reference", "warm"))?
+    let reused = sample("candidate", "cold")
+    reused.receipts[0] = reused.receipts[0].replace("candidate-cold-merge", "reference-warm-merge")
+    let right = synthetic(mut b, "candidate", reused, sample("candidate", "warm"))?
+    let result = compare_traces(gate_spec(), left, right)
+    assert !result.compared && result.candidate.report.result == "ERROR"
+    assert result.candidate.report.ledger.faults.contains("overlapping arm evidence")
+}
