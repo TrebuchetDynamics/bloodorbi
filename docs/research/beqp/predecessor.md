@@ -57,12 +57,18 @@ not sufficient evidence for independent acceptance.
 
 - **ORBI R = 0.7.95, `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`.**
   [Default-branch policy](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/repo_config.py#L4-L118)
-  overrides allowed host keys individually at claim (including context and
-  steering); absent or failed reads can leave host policy. Capture which.
+  (`.github/orbi.toml`) overrides individual host policy keys such as steering
+  at claim. **Context paths are additive:** `run_pi` appends validated
+  worktree-relative entries to the host list for `CONTEXT_FILES`; `run_review`
+  doesn't supply that template field. Pi's own discovery is separate.
+  Absence or a transport failure can leave host policy; an invalid policy
+  blocks the claim. Record which occurred.
   [Host-only keys](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/repo_config_read.py#L71-L96)
   such as executable, model, prompts, extensions and skills cannot be set
-  that way. [Host `orbi.toml`](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/config.py#L575-L683)
-  takes a nonempty string, not a shell command. Pass one executable token:
+  that way. In [host `orbi.toml`](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/config.py#L508-L683),
+  explicit relative prompt paths use the config directory. The defaults use
+  explicit `deploy_home` if set, otherwise the config directory. In contrast,
+  `pi_executable` is one nonempty string, not a shell command:
   resolve a name on child PATH, or use the specified path (relative paths
   depend on cwd). No review executable override or fallback on failure.
   [Prerequisite check](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_exec.py#L63-L133)
@@ -73,8 +79,11 @@ not sufficient evidence for independent acceptance.
 - **Model.** [Builder](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_command.py#L55-L108)
   omits unresolved flags. Example: only `review_pi_model` set over a full
   implement triple changes the model but inherits provider **and** thinking.
-  With `pi_providers`, [check both distinct selections](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_providers.py#L20-L58)
-  against that file, including [selected key references and model IDs](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_providers.py#L164-L200).
+  With `pi_providers`, ORBI [checks both distinct selections](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_providers.py#L20-L58)
+  against that file before merging catalogs. The [selection check](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_providers.py#L164-L200)
+  skips a model-only selection; with a provider it checks that provider,
+  its key references and any specified model ID. A model alone still goes
+  to Pi for resolution.
   [prepare_pi_agent_dir → launch_pi_session](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pi_session.py#L349-L524)
   writes `.orbi/pi-agent` for `PI_CODING_AGENT_DIR`: file providers win
   over user IDs, auth is re-linked if present, settings copied. A complete
