@@ -38,7 +38,8 @@ fn graph(page: str) -> str {
     diagram.push("domain adapter obcs -> none\n")
     let blocks = page.split("```text\n")
     let peers = "adapter: scripted fake | reference | experimental | qualification | approved production"
-    if blocks.len() != 2 || !blocks[1].starts_with("$diagram\n$peers\n```\n") { return "diagram" }
+    let capacity = "worker (capacity) --current assignment lease--> supervised scope (engine + helpers)"
+    if blocks.len() != 2 || !blocks[1].starts_with("$diagram\n$peers\n$capacity\n```\n") { return "diagram" }
 
     let calls = Map.new<str, str>()
     for line in diagram.trim().lines() {
@@ -67,13 +68,91 @@ fn graph(page: str) -> str {
     ""
 }
 
+// Closed v1 tables: the domain has no binding-specific transport types.
+fn contract(page: str) -> str {
+    let parts = page.split("## Candidate mappings\n")
+    if parts.len() != 2 { return "candidate boundary" }
+    let identity = "v1: project issue generation run base attempt worker lease role pin scope session native operation sequence"
+    if !parts[0].contains("\n$identity\n") { return "domain identity" }
+    let neutral = std.text.ascii_lower_str(parts[0])
+    for brand in ["opencode", "bloodborne", "pi-blood", "pirpc", "pi.rpc"] {
+        if neutral.contains(brand) { return "domain transport" }
+    }
+    let rights = [
+        "| Reference | Pinned baseline only | None |",
+        "| Experimental | Named trial operations only | None |",
+        "| Qualification | Sealed evaluation only | None |",
+        "| Production | Separately accepted binding only | Fresh operational grant required |"
+    ]
+    let operations = "discover:MXR install:MHR configure:MXR resolve:MXR prepare:MHW create:MXW"
+    operations.push(" checkpoint:OXW restore:OXW reconstruct:OXW recover:MHW submit:MXW observe:MXR")
+    operations.push(" steer:OXW follow-up:OXW cancel:MHF force:MHF state:MXR usage:MHR cost:MHR finalize:MHW dispose:MHF")
+    let rules = operations.split(" ")
+    let paths = Vec.new<str>()
+    let grants: u64 = 0
+    let binding = "| Binding | Permitted scope | Operational grant |"
+    let traces = "| Operation | Rule | Input and prerequisite | Positive → final evidence | Refusal → record and action |"
+    if !parts[0].contains("$binding\n| --- | --- | --- |\n") || !parts[0].contains("$traces\n| --- | --- | --- | --- | --- |\n") { return "contract columns" }
+    for line in parts[0].lines() {
+        if !line.starts_with("|") || line.starts_with("| --- |") || line == binding || line == traces { continue }
+        if grants < rights.len() {
+            if line != rights[grants] { return "binding rights" }
+            grants += 1
+            continue
+        }
+        if paths.len() >= rules.len() { return "extra operation" }
+        let rule = rules[paths.len()].split(":")
+        let cells = line.split("|")
+        if cells.len() != 7 || !cells[6].is_empty() || cells[1].trim() != rule[0] || cells[2].trim() != rule[1] { return "operation ${rule[0]}" }
+        for i in 3..6 {
+            if cells[i].trim().is_empty() { return "missing trace ${rule[0]}" }
+        }
+        paths.push(rule[0].clone())
+    }
+    if grants != rights.len() || paths.len() != rules.len() { return "incomplete contract" }
+    for extra in ["concurrency", "roots", "server", "tool-stop", "model-stop", "shutdown"] { paths.push(extra.clone()) }
+    let header = "| Path | Original Pi | Pi-Blood | Bloodborne | OpenCode | Source basis and limits |"
+    if !parts[1].contains("\n$header\n| --- | --- | --- | --- | --- | --- |\n") { return "candidate columns" }
+    let codes = "D M U ?".split(" ")
+    let n: u64 = 0
+    for line in parts[1].lines() {
+        if !line.starts_with("|") || line.starts_with("| --- |") || line == header { continue }
+        let cells = line.split("|")
+        if n >= paths.len() || cells.len() != 8 || cells[1].trim() != paths[n] || cells[6].trim().is_empty() || !cells[7].is_empty() { return "capability row" }
+        for i in 2..6 {
+            if !codes.contains(cells[i].trim()) { return "capability ${paths[n]}" }
+        }
+        n += 1
+    }
+    if n != paths.len() { return "missing capability" }
+    ""
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let page = std.sys.Fs.read_text("docs/architecture/README.md")?
     let guide = std.sys.Fs.read_text("README.md")?
     let reason = graph(page)
     if reason != "" { std.sys.Stdio.eprintln("Rejected: $reason"); return 1 }
     let decision = std.sys.Fs.read_text("docs/decisions/engine.md")?
-    for error in [links(guide, ".", 8)?, links(page, "docs/architecture", 31)?, links(decision, "docs/decisions", 11)?] {
+    let spec = std.sys.Fs.read_text("docs/architecture/execution.md")?
+    let problem = contract(spec)
+    if problem != "" { std.sys.Stdio.eprintln("Rejected: $problem"); return 1 }
+    let removal = ""
+    for line in spec.lines() {
+        if line.starts_with("| cancel | MHF |") { removal = "$line\n" }
+    }
+    if removal.is_empty() { std.sys.Stdio.eprintln("Missing cancel control"); return 1 }
+    for fault in [
+        (removal, "", "operation cancel"),
+        ("ordered progress, tool and terminal records", "OpenCodeEvent", "domain transport"),
+        ("Named trial operations only | None", "Named trial operations only | Production", "binding rights")
+    ] {
+        let actual = contract(spec.replace(fault.0, fault.1))
+        if actual != fault.2 { std.sys.Stdio.eprintln("Expected ${fault.2}, got '$actual'"); return 1 }
+        std.sys.Stdio.write_out("Rejected: $actual\n")?
+    }
+    std.sys.Stdio.write_out("Execution v1: 4 bindings, 21 operation pairs and 27 capability rows checked\n")?
+    for error in [links(guide, ".", 8)?, links(page, "docs/architecture", 32)?, links(decision, "docs/decisions", 11)?, links(spec, "docs/architecture", 12)?] {
         if error != "" { std.sys.Stdio.eprintln("Rejected link: $error"); return 1 }
     }
     for fault in [

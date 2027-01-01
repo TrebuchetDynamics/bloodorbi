@@ -34,6 +34,7 @@ policy workspace persistence verification github blooddive succession -> domain
 domain adapter obcs -> none
 
 adapter: scripted fake | reference | experimental | qualification | approved production
+worker (capacity) --current assignment lease--> supervised scope (engine + helpers)
 ```
 
 Read grouped names on the left as separate callers. `adapter` is one external
@@ -57,8 +58,13 @@ the application can invoke. Neither has a return path into controller code.
 | obcs | none | Frozen fixtures, candidate executable and independently observed effects → external qualification record. |
 
 An **engine** runs a session and its tools. A **model** supplies inference,
-not permissions. A **worker** is a leased process scope for one role and
-attempt, not a model or a permanent manager. At the same `execution` edge:
+not permissions. The last diagram line shows ownership, not a call. A **worker**
+is schedulable capacity. Its current **assignment lease** binds one scoped
+grant to a role and attempt. Charge every helper to the **process scope**
+that runs it. After verified teardown the same worker can supervise another
+session while the delivery retains its evidence and workspace. See the
+[execution contract, capabilities and replay](execution.md#operation-contract).
+At the same `execution` edge:
 
 - A scripted fake returns a fixture without inference. A reference adapter
   exposes a pinned baseline; an experimental adapter stays in its own trial.
@@ -226,7 +232,7 @@ block from the root. For just the **offline quick-start link and anchor check**
 run `timeout 60 scripts/blood run --offline docs/architecture/check.blood`
 after bootstrap. The [Blood check](check.blood) compares the diagram, edges
 and both routes, then checks local inline links (including simple level-two
-anchors) in the quick start, this guide and the amendment. It does not fetch
+anchors) in the quick start, this guide, the amendment and the execution contract. It does not fetch
 HTTPS links, parse arbitrary Markdown or prove containment. Shell drives the
 pinned launcher and checks Git's package inventory in disposable copies.
 Update the inventory deliberately when implementing an owner.
@@ -297,7 +303,9 @@ validator tests, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
 unapproved input, missing verification, broken file and broken anchor.
-A mismatch or bad original stops the check. Restore the required edge,
+Execution v1 adds three more rejections: missing cancel, transport in the
+neutral event contract and invented production authority. A mismatch or bad
+original stops the check. Restore the required edge,
 permit step or link target, not the bad example. Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
 expect `OBCS reader smoke passed`, `OBCS inventory smoke passed` and
