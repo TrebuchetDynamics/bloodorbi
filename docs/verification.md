@@ -42,7 +42,7 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 59 native tests passed (eight reader, six registry, 14 result ledger,
+findings, 60 native tests passed (eight reader, six registry, 15 result ledger,
 eight BEQP, 23 causal trace; none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`. The inventory smoke checks 69 empty-set gaps,
@@ -54,6 +54,9 @@ then prints `BEQP replay smoke passed`.
 See the [v1 authoring guide](obcs/scenarios.md) and [inventory guide](obcs/inventory.md)
 for recovery, and the [result precedence table](obcs/results.md) and
 [local comparison guide](obcs/results.md#compare-synthetic-traces) for ledger and trace controls.
+The standalone ledger checks conflicting trace flags in both orders: no
+omission in the disputed mode, but a witnessed violation or an omission
+proved in a different mode still counts.
 The trace replay checks fresh versus reused captures after a damaged completion
 and rejects absence on a broken tape even with a contract error or a second
 completion for the same mode. Despite a bad register it detects a duplicate
