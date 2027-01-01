@@ -651,6 +651,39 @@ test "execution: concurrent broker turns need uniquely attributable engine termi
     }
 }
 
+priv fn mixed_turns(first: u64, distinct: bool) -> Recording {
+    let r = Recording { current: assignment() }
+    let engine = if distinct { Identifier.Id(10) } else { Identifier.NoId }
+    let broker = if distinct { Identifier.Id(11) } else { Identifier.NoId }
+    emit(mut r, Capture { request_id: engine, ..receipt(1, .Engine) }, "start")
+    emit(mut r, Capture { operation: 2, request_id: broker, ..receipt(2, .Broker) }, "submitted")
+    emit(mut r, Capture { operation: 2, request_id: broker, ..reply(3, 2) }, "usable")
+    for op in [first, 3 - first] {
+        let id = if op == 1 { engine } else { broker }
+        emit(mut r, Capture { operation: op, request_id: id, ..receipt(r.events.len() + 1, .Engine) }, "terminal")
+    }
+    emit(mut r, receipt(6, .Supervisor), "exit:0")
+    emit(mut r, receipt(7, .Supervisor), "cleanup")
+    r
+}
+
+test "execution: operation labels cannot separate ID-less engine and broker turns in either terminal order" {
+    for first in [2u64, 1] {
+        let r = mixed_turns(first, false)
+        assert count_fact(r, .Submitted) == 1 && r.events[2].delivery == .Normalized
+        assert evidence_gap(r) == .Some(.Partial)
+        assert r.events[3].fact == .Terminal(.Complete) && r.events[4].fact == .Terminal(.Complete)
+        assert count_fact(r, .Terminal(.Complete)) == 0
+    }
+}
+
+test "execution: distinct request IDs separate concurrent engine and broker turns" {
+    for first in [1u64, 2] {
+        let r = mixed_turns(first, true)
+        assert evidence_gap(r) == .None && count_fact(r, .Terminal(.Complete)) == 2
+    }
+}
+
 test "execution: terminal and disposal do not settle pending steering or follow-up input" {
     for pair in [("follow-up-queued", "follow-up-no-turn"), ("steer-queued", "steer-delivered")] {
         for mode in ["pending", "matching", "wrong request", "late"] {
@@ -666,6 +699,48 @@ test "execution: terminal and disposal do not settle pending steering or follow-
             emit(mut r, receipt(r.events.len() + 1, .Supervisor), "cleanup")
             if mode == "late" { emit(mut r, Capture { operation: 2, ..receipt(6, .Engine) }, pair.1) }
             if mode == "matching" { assert evidence_gap(r) == .None } else { assert evidence_gap(r) == .Some(.Partial) }
+        }
+    }
+}
+
+priv fn reused_turn(initial: str) -> Recording {
+    let r = Recording { current: assignment() }
+    emit(mut r, receipt(1, .Engine), initial)
+    emit(mut r, receipt(2, .Engine), "follow-up-queued")
+    emit(mut r, receipt(3, .Engine), "follow-up-delivered")
+    emit(mut r, receipt(4, .Engine), "terminal")
+    emit(mut r, receipt(5, .Supervisor), "exit:0")
+    emit(mut r, receipt(6, .Supervisor), "cleanup")
+    r
+}
+
+test "execution: follow-up delivery cannot reuse a started turn" {
+    let r = reused_turn("start")
+    assert evidence_gap(r) == .Some(.Partial)
+    assert r.events.len() == 6 && r.events[2].fact == .FollowUp(.Delivered)
+    assert r.events[2].delivery == .Conflict && count_fact(r, .Terminal(.Complete)) == 1
+}
+
+test "execution: follow-up delivery cannot reuse an acknowledged turn" {
+    let r = reused_turn("ack")
+    assert evidence_gap(r) == .Some(.Partial)
+    assert r.events.len() == 6 && r.events[2].fact == .FollowUp(.Delivered)
+    assert r.events[2].delivery == .Conflict && count_fact(r, .Terminal(.Complete)) == 1
+}
+
+test "execution: a new ID-less turn can start or acknowledge after follow-up delivery but needs its own terminal" {
+    for initial in ["start", "ack"] {
+        for settled in [false, true] {
+            let r = Recording { current: assignment() }
+            emit(mut r, receipt(1, .Engine), "start")
+            emit(mut r, Capture { operation: 2, ..receipt(2, .Engine) }, "follow-up-queued")
+            emit(mut r, receipt(3, .Engine), "terminal")
+            emit(mut r, Capture { operation: 2, ..receipt(4, .Engine) }, "follow-up-delivered")
+            emit(mut r, Capture { operation: 2, ..receipt(5, .Engine) }, initial)
+            if settled { emit(mut r, Capture { operation: 2, ..receipt(6, .Engine) }, "terminal") }
+            emit(mut r, receipt(r.events.len() + 1, .Supervisor), "exit:0")
+            emit(mut r, receipt(r.events.len() + 1, .Supervisor), "cleanup")
+            if settled { assert evidence_gap(r) == .None } else { assert evidence_gap(r) == .Some(.Partial) }
         }
     }
 }
