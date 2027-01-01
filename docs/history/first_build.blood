@@ -1,0 +1,64 @@
+namespace bloodorbi.history
+
+// Frozen public projection, not a custody receipt. File rows are Git integration
+// deltas (one per PR/path, not a union of the three trees).
+priv fn expected() -> Vec<str> {
+    [
+        "source 9ddec7e72b81c40d630283d06cce2e16d8dba05e",
+        "check 9ddec7e72b81c40d630283d06cce2e16d8dba05e 163873032728 github-actions smoke completed success",
+        "source 55899fe15c615f20e94efc42c15b1e10cff0f286",
+        "check 55899fe15c615f20e94efc42c15b1e10cff0f286 163875677932 github-actions smoke completed success",
+        "source aa831a55ae1798d7e804d79897070217c9384b97",
+        "check aa831a55ae1798d7e804d79897070217c9384b97 163880471684 github-actions smoke completed success",
+        "source 4e6dea333b39bea7654d7b335fc2a646565405dd",
+        "check 4e6dea333b39bea7654d7b335fc2a646565405dd 163886393301 github-actions smoke completed success",
+        "pr 6 orbi/TrebuchetDynamics-bloodorbi-issue-3 <!-- orbi:run=016ca7a9 --> 55899fe15c615f20e94efc42c15b1e10cff0f286 a081f0bd7a6ee3c7a1dbae92e186ca9f9da5a7e4 true",
+        "file 6 .github/workflows/toolchain.yml aeca831508eb127fa1f26bfac3e6434c2ce061c6 added",
+        "file 6 .gitignore c00c9d4e04ff5d5b931889ab0201e9967d6ed7fa added",
+        "file 6 blood.pin 5754c241ab8c83d9ccce141b8482fc01fba21e31 added",
+        "file 6 docs/toolchain.md 52b62c55851ab96b3408ccfad2aeb54e7e5e9e18 added",
+        "file 6 scripts/blood cb3d077998743986dff70407aa04526d03cb964c added",
+        "file 6 scripts/bootstrap 928af944fb1b4ae3d4a20c2aeb77608b0ed988c9 added",
+        "file 6 scripts/smoke aa02d24b0c8dfbf19241e02948b0aa87a01fb9a8 added",
+        "pr 45 orbi/TrebuchetDynamics-bloodorbi-issue-4 <!-- orbi:run=5788d152 --> aa831a55ae1798d7e804d79897070217c9384b97 c4f4f3bc98d83dc2ad9751e5f6e447c628c254f7 true",
+        "file 45 AGENTS.md f7fcabff18f46e69bdb14cd10c8d023d3c145674 added",
+        "pr 80 orbi/TrebuchetDynamics-bloodorbi-issue-5 <!-- orbi:run=4332fe41 --> 4e6dea333b39bea7654d7b335fc2a646565405dd e29927a9f406f00952830ddcc90210de0c01b4cd true",
+        "file 80 .github/workflows/toolchain.yml 8c14384ce92825f32bdd4ce11079e3419a08d1d0 modified",
+        "file 80 AGENTS.md 1a85a6ed4e8e148a8f7a0683412ecea5563e7779 modified",
+        "file 80 bloodorbi/main.blood 77dc4f5c01252704c951464f7d3ed7c32b83c2ee added",
+        "file 80 bloodorbi/main_tests.blood 6c8dd1ef25febdd2df53c39d48a11290980f5ec1 added",
+        "file 80 bloodorbi/package.blood 78c759374b0f1b6421539dfd2b0338876f044982 added",
+        "file 80 bloodorbi/package.lock 043b41a7014511f705bf31213cb9777817434078 added",
+        "file 80 docs/verification.md 2ce4d9f96a7cdfc49ea8ec07ac3d263ecf62f2a1 added",
+        "file 80 scripts/verify 7e81e27172a423dc978f2fae97a40c7ea65cb67a added",
+        "summary 8248912953 - review: pass recorded on 55899fe15c615f20e94efc42c15b1e10cff0f286; merged after CI - merge_commit=a081f0bd7a6ee3c7a1dbae92e186ca9f9da5a7e4 - run_id=016ca7a9",
+        "summary 8249132080 - review: pass, no findings - merge_commit=c4f4f3bc98d83dc2ad9751e5f6e447c628c254f7 - run_id=5788d152",
+        "summary 8249444631 - review: pass, no findings - merge_commit=e29927a9f406f00952830ddcc90210de0c01b4cd - run_id=4332fe41",
+    ]
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 || args[0].len() > 8192 {
+        std.sys.Stdio.eprintln("gap: expected one public manifest of at most 8192 bytes")
+        return 1
+    }
+    let pins = expected()
+    let seen = Set.new<str>()
+    let sources: u64 = 0
+    let evidence: u64 = 0
+    let exceptions: u64 = 0
+    for row in args[0].lines() {
+        if row.starts_with("source ") { sources += 1 } else { evidence += 1 }
+        if !pins.contains(row) || !seen.insert(row.clone()) { exceptions += 1 }
+    }
+    // A substitution leaves both an unexpected row and a missing pin.
+    exceptions += pins.len() - seen.len()
+    let counts = "sources=$sources evidence=$evidence exceptions=$exceptions"
+    if exceptions != 0 {
+        std.sys.Stdio.eprintln("gap: $counts; reconcile with the original receipts")
+        return 1
+    }
+    std.sys.Stdio.write_out("public match: $counts; attribution held (custody gap)\n")?
+    0
+}
