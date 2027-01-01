@@ -199,6 +199,7 @@ priv fn reject(source: str, e: Invalid) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
+    if args.len() == 2 && args[0] == "fixture" { return fixture_command(args[1])? }
     if !args.is_empty() && (args[0] == "list" || args[0] == "gaps") { return list_inventory(args)? }
     if args.len() == 2 && args[0] == "replay" {
         let report = replay(args[1]) catch { e => return reject("BEQP", e) }
@@ -206,7 +207,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std
         return 0
     }
     if args.len() != 1 || (args[0] != "register" && args[0] != "compare") {
-        std.sys.Stdio.eprintln("Usage: obcs register | compare | list|gaps GENERATION SHA256 [--json] | replay SHA256")
+        std.sys.Stdio.eprintln("Usage: obcs register | compare | list|gaps GENERATION SHA256 [--json] | replay SHA256 | fixture offline")
         return 2
     }
     let authored = "authored-v1.json"

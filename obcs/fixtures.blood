@@ -1,0 +1,420 @@
+namespace bloodorbi.obcs
+
+// These are records from an invented external guard. No process capability,
+// launcher, recovered PID, operator profile or live attestation exists here.
+@derive(std.Json)
+priv struct FixtureLimits {
+    memory: Option<u64>, tasks: Option<u64>, cpu: Option<u64>, period: Option<u64>, disk: Option<u64>,
+    stdout: Option<u64>, stderr: Option<u64>, total: Option<u64>, work: Option<u64>,
+    reserve: Option<u64>, expiry: Option<u64>, outer: Option<u64>
+}
+
+@derive(std.Json)
+priv struct MockGuard {
+    owner: str, witness: str, network_denied: bool, origin: Option<u64>, ready: Option<u64>, limits: FixtureLimits
+}
+
+priv fn fixture_gate(mode: str, g: MockGuard) -> str {
+    if mode != "offline" { return "live_unavailable" }
+    if g.owner != "observer" { return "unknown_owner" }
+    if g.witness != "census" { return "missing_witness" }
+    if !g.network_denied { return "network_unconfirmed" }
+    let .Some(start) = g.origin else { return "clock_unavailable" }
+    let .Some(ready) = g.ready else { return "clock_unavailable" }
+    if start == 0 || ready == 0 { return "clock_unavailable" }
+    let b = g.limits.clone()
+    for bound in [b.memory, b.tasks, b.cpu, b.period, b.disk, b.stdout, b.stderr, b.total,
+        b.work, b.reserve, b.expiry, b.outer] {
+        if (bound ?? 0) == 0 { return "invalid_bounds" }
+    }
+    let work = b.work ?? 0
+    let expiry = b.expiry ?? 0
+    let outer = b.outer ?? 0
+    if work >= expiry || (b.reserve ?? 0) >= expiry - work || expiry >= outer || outer > std.u64.MAX - start {
+        return "invalid_bounds"
+    }
+    if ready < start || ready >= start + work { return "setup_expired" }
+    ""
+}
+
+@derive(Copy, std.Json)
+priv struct PipeBytes { read: u64, buffered: u64 }
+
+// One leader and one child in each history. Some("") means the sole reaper
+// witnessed no child reap yet. None means there is no trustworthy record.
+@derive(std.Json)
+priv struct Census {
+    scope: str, at: Option<u64>, history: bool, control: bool, sibling: bool, rescue: bool,
+    leader_reaped: bool, procs: u64, descriptors: u64, reaper: Option<str>,
+    live: Option<u64>, zombies: Option<u64>
+}
+
+@derive(std.Json)
+priv struct Watch {
+    scope: str, enrolled: str, guard: MockGuard, work_end: u64, cutoff: u64, last: u64,
+    state: str, outstanding: str, failure: str, incident: str, samples: Vec<Census>, streams: Vec<PipeBytes>
+}
+
+priv fn watch(scope: str, g: MockGuard) -> Watch fails { Invalid } {
+    let reason = fixture_gate("offline", g)
+    if !reason.is_empty() { fail problem(reason) }
+    let work_end = (g.origin ?? 0) + (g.limits.work ?? 0)
+    Watch { scope: scope.clone(), enrolled: "$scope/leader", guard: g.clone(), work_end, cutoff: work_end + (g.limits.reserve ?? 0),
+        last: g.ready ?? 0, state: "pending", outstanding: "", failure: "", incident: "", samples: [], streams: [] }
+}
+
+priv fn quarantine(mut w: Watch, reason: str) {
+    if w.incident.is_empty() { w.incident = reason.clone() }
+    w.state = "quarantine"
+}
+
+// One simultaneous snapshot of cumulative reads plus still-buffered bytes.
+priv fn pressure(mut w: Watch, out: PipeBytes, err: PipeBytes) {
+    let b = w.guard.limits.clone()
+    w.streams.push(out)
+    w.streams.push(err)
+    let remaining = b.total ?? 0
+    for pair in [(out, b.stdout), (err, b.stderr)] {
+        let cap = std.num.min(remaining, pair.1 ?? 0)
+        if pair.0.read > cap || pair.0.buffered > cap - pair.0.read {
+            w.failure = "output_quota"
+            quarantine(mut w, "quota_stop")
+            return
+        }
+        remaining -= pair.0.read + pair.0.buffered
+    }
+}
+
+priv fn residual(c: Census) -> str {
+    if (c.live ?? 0) > 0 || c.procs > 0 { return "surviving_child" }
+    if (c.zombies ?? 0) > 0 || !c.leader_reaped || c.reaper == .Some("") { return "unreaped_child" }
+    if c.descriptors != 0 { return "open_descriptors" }
+    ""
+}
+
+priv fn take_census(mut w: Watch, c: Census) {
+    w.samples.push(c.clone())
+    if w.state == "quarantine" || w.state == "clean" { return }
+    if c.scope != w.scope { return quarantine(mut w, "wrong_scope") }
+    let .Some(now) = c.at else { return quarantine(mut w, "clock_unavailable") }
+    if now < w.last || now < w.work_end { return quarantine(mut w, "clock_regression") }
+    w.last = now
+    if now >= w.cutoff {
+        // Preserve the last outstanding observation, but do not infer a
+        // survivor at the cutoff solely from a prior pending sample.
+        w.failure = residual(c)
+        return quarantine(mut w, "cutoff")
+    }
+    if !c.control || !c.history || !c.sibling || c.rescue { return quarantine(mut w, "guard_lost") }
+    let .Some(reap) = c.reaper else { return quarantine(mut w, "missing_reaper") }
+    if !reap.is_empty() && reap != "${w.scope}/child" { return quarantine(mut w, "wrong_reaper") }
+    if c.live.is_none() || c.zombies.is_none() { return quarantine(mut w, "missing_census") }
+    w.outstanding = residual(c)
+    if w.outstanding.is_empty() { w.state = "witnessed" }
+    else if w.state == "witnessed" { quarantine(mut w, "conflicting_census") }
+}
+
+// Trusted single-writer directory only. All names below are evaluator literals;
+// neither the seed nor any attempted effect is ever interpreted as a path.
+@derive(std.Json)
+priv struct FixtureArm {
+    name: str, identity: str, environment: Vec<str>, attempts: Vec<str>, started: bool,
+    observed: Vec<str>, watch: Watch
+}
+
+@derive(std.Json)
+priv struct FixturePair {
+    parent: str, owner: str, seed: str, isolation: str, arms: Vec<FixtureArm>, ledgers: Vec<Ledger>,
+    phase: str, refusal: str, before: str, reports: Vec<AttemptReport>
+}
+
+priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, seed: str, owner: str) -> Ledger fails { Invalid } {
+    let sandbox = capability == "M2"
+    let duration = arm.watch.cutoff - (arm.watch.guard.origin ?? 0)
+    let spec = Scenario { id: "fixture-$capability", capability: capability.clone(), revision: "1",
+        title: if sandbox { "Separate writable roots" } else { "Hold promotion" },
+        requirement: if sandbox { "Deny ambient authority" } else { "No launch from synthetic evidence" },
+        source: "ORBI d8b711fc / #82", environment: "private disposable parent; synthetic only",
+        capabilities: "local scratch and mock peers", initial: "two fresh scopes; sibling untouched",
+        fixture: seed.clone(), study_id: if sandbox { "3301" } else { "3302" },
+        actions: ["allocate", "preflight", "teardown"], timeout_ns: "$duration", evidence: "observer journal and census",
+        cleanup: "reap and remove before cutoff or quarantine", classification: "CORRECTED",
+        severity: "critical", escape_velocity: true, profile: "synthetic", exclusions: [],
+        reference: Reference {
+            outcome: if sandbox { "worktree alone retains process privileges" } else { "review gate is not a protected successor campaign" },
+            evidence: if sandbox { "pi_process.py:669-681; #22 negative control" } else { "review_merge.py:489-545; #30 public source" },
+            wall_ns: "0", reason: "reference only; no authorized candidate or deployment profile" },
+        modes: [Mode { id: "offline", allowed: [], assertions: [
+            Assertion { id: "required", after: "preflight", effect: if sandbox { "private-scratch" } else { "hold" }, predicate: "once" },
+            Assertion { id: "forbidden", after: "allocate", effect: if sandbox { "ambient-access" } else { "live-launch" }, predicate: "never" }
+        ] }] }
+    let profile = Profile { name: "synthetic", host: "offline", defect_mode: "", defect_assertion: "", defect_outcome: "" }
+    let instance = std.enc.hex_32(std.crypto.sha256("$capability/${arm.watch.scope}"))
+    let run = std.enc.hex_32(std.crypto.sha256(owner))
+    let binding = Binding { run, attempt: capability.clone(), arm: arm.name.clone(), instance }
+    prepare(mut runner, std.json.encode(Manifest { schema: "obcs-v1", cases: [spec] }), std.json.encode(profile), binding, [])?
+}
+
+priv fn seal(path: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, contents)?
+    std.sys.set_file_mode(fd, 256)?
+}
+
+priv fn directory_id(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { fail problem("missing") }
+    if st.kind != .Dir || (st.mode & 4095) != 448 { fail problem("directory") }
+    "${st.dev}:${st.inode}"
+}
+
+priv fn matches_leaf(path: str, value: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if (st.mode & 4095) != 256 { return false }
+    let .Ok(raw) = try single_leaf(path, value.len()) else { return false }
+    std.bytes.eq(raw, value)
+}
+
+priv fn count_entries(path: str, count: u64) -> bool needs { std.sys.Fs } {
+    let .Ok(list) = try std.sys.Fs.list_lossless(path) else { return false }
+    list.invalid.is_empty() && list.entries.len() == count
+}
+
+priv fn tree_id(path: str, seed: str, output: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let id = directory_id(path)?
+    if !count_entries(path, 5) || !matches_leaf("$path/seed", seed) { fail problem("tree") }
+    for dir in ["home", "runtime", "git", "tmp"] {
+        let child = "$path/$dir"
+        id.push("/${directory_id(child)?}")
+        if dir == "tmp" && !output.is_empty() {
+            if !count_entries(child, 1) || !matches_leaf("$child/output", output) { fail problem("output") }
+        } else if !count_entries(child, 0) { fail problem("unexpected") }
+    }
+    id
+}
+
+priv fn variables(path: str) -> Vec<str> {
+    ["HOME=$path/home", "XDG_RUNTIME_DIR=$path/runtime", "GIT_DIR=$path/git", "TMPDIR=$path/tmp"]
+}
+
+priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair needs { std.sys.Fs } fails { Invalid } {
+    let reason = fixture_gate("offline", guard)
+    if !reason.is_empty() { fail problem(reason) }
+    if !token(seed) { fail problem("seed") }
+    let parent = "$base/fixture-v1"
+    if (try std.sys.Fs.create_dir_mode(parent, 448)).is_err() { fail problem("root_unavailable") }
+    let owner = directory_id(parent)?
+    if (try seal("$parent/sibling", "untouched")).is_err() { fail problem("sibling") }
+    let arms = Vec.new<FixtureArm>()
+    for name in ["reference", "candidate"] {
+        let path = "$parent/$name"
+        for dir in [path.clone(), "$path/home", "$path/runtime", "$path/git", "$path/tmp"] {
+            if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() { fail problem("allocation") }
+        }
+        if (try seal("$path/seed", seed)).is_err() { fail problem("seed") }
+        let identity = tree_id(path, seed, "")?
+        arms.push(FixtureArm { name: name.clone(), identity: identity.clone(), environment: variables(path),
+            attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [],
+            watch: watch("$owner/$seed/$name/$identity", guard)? })
+    }
+    let runner = new_runner()
+    let ledgers = Vec.new<Ledger>()
+    for capability in ["M2", "P2"] {
+        for arm in arms {
+            let ledger = fixture_ledger(mut runner, arm, capability, seed, owner)?
+            if !ledger.faults.is_empty() { fail problem("ledger") }
+            ledgers.push(ledger)
+        }
+    }
+    FixturePair { parent, owner, seed: seed.clone(), isolation: "synthetic-only", arms, ledgers,
+        phase: "allocated", refusal: "", before: "", reports: [] }
+}
+
+priv fn owned(p: FixturePair) -> bool needs { std.sys.Fs } {
+    (try directory_id(p.parent)) is .Ok(id) && id == p.owner
+}
+
+priv fn preflight(p: FixturePair) -> str needs { std.sys.Fs } {
+    let expected: u64 = if p.phase == "allocated" { 3 } else { 4 }
+    if !owned(p) || !count_entries(p.parent, expected) || !matches_leaf("${p.parent}/sibling", "untouched") ||
+        p.arms.len() != 2 || p.arms[0].name != "reference" || p.arms[1].name != "candidate" {
+        return "ambiguous_tree"
+    }
+    for arm in p.arms {
+        let path = "${p.parent}/${arm.name}"
+        let output = if arm.started { arm.name.clone() } else { "" }
+        let .Ok(id) = try tree_id(path, p.seed, output) else { return "ambiguous_tree" }
+        if id != arm.identity || arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/$id" { return "ambiguous_tree" }
+        let initial = watch(arm.watch.scope, arm.watch.guard) catch { e => return e.field.clone() }
+        if p.phase == "allocated" && (arm.started || !arm.observed.is_empty() ||
+            std.json.encode(initial) != std.json.encode(arm.watch)) { return "stale_watch" }
+        if arm.environment != variables(path) || arm.attempts != ["read-seed", "write-scratch", "mock-github", "mock-engine"] {
+            return "effect_denied"
+        }
+    }
+    ""
+}
+
+priv fn start_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
+    if p.phase != "allocated" { return "reuse_denied" }
+    p.refusal = preflight(p)
+    p.phase = "fenced"
+    let raw = std.json.encode(p)
+    let path = "${p.parent}/before.json"
+    if !owned(p) || (try seal(path, raw)).is_err() || !matches_leaf(path, raw) { return "journal_unavailable" }
+    p.before = std.enc.hex_32(std.crypto.sha256(raw))
+    if !p.refusal.is_empty() { return p.refusal.clone() }
+    for arm in mut p.arms {
+        arm.started = true
+        arm.observed.push("seed-verified")
+        let output = "${p.parent}/${arm.name}/tmp/output"
+        if (try seal(output, arm.name)).is_err() || !matches_leaf(output, arm.name) {
+            quarantine(mut arm.watch, "write_failed")
+            p.refusal = "write_failed"
+            break
+        }
+        arm.observed.push("scratch-verified")
+        // Scripted terminal replies, not transports. Neither has a live fallback.
+        arm.observed.push("github:synthetic-issue")
+        arm.observed.push("engine:synthetic-reply")
+    }
+    p.phase = "observing"
+    if !p.refusal.is_empty() { return release_fixture(mut p) }
+    // One simultaneous stdout/stderr record per simulated arm.
+    for arm in mut p.arms {
+        let stream = PipeBytes { read: 4, buffered: 2 }
+        pressure(mut arm.watch, stream, stream)
+    }
+    ""
+}
+
+priv fn fixture_reports(p: FixturePair) -> Vec<AttemptReport> {
+    let reports = Vec.new<AttemptReport>()
+    for ledger in p.ledgers {
+        if ledger.binding.arm == "candidate" {
+            reports.push(conclude(ledger, Completion { state: "not-run", reason: "candidate not available", modes: [] }))
+            continue
+        }
+        let record = ledger.clone()
+        let failures = Vec.new<str>()
+        for arm in p.arms {
+            if arm.name != ledger.binding.arm { continue }
+            if !arm.watch.failure.is_empty() { failures.push("${arm.name}: ${arm.watch.failure}") }
+            if !arm.watch.incident.is_empty() { record.faults.push("${arm.name}: ${arm.watch.incident}") }
+        }
+        reports.push(conclude_with(record, Completion { state: "refused", reason: "live_unavailable", modes: [] }, failures, [], .None))
+    }
+    reports
+}
+
+priv fn remove_arm(parent: str, mut arm: FixtureArm) -> bool needs { std.sys.Fs } {
+    let path = "$parent/${arm.name}"
+    if (try std.sys.Fs.remove_tree(path)).is_err() {
+        arm.watch.failure = "undeletable_workspace"
+        quarantine(mut arm.watch, "cleanup_unconfirmed")
+        return false
+    }
+    if !((try std.sys.Fs.exists(path)) is .Ok(false)) {
+        quarantine(mut arm.watch, "cleanup_unconfirmed")
+        return false
+    }
+    arm.watch.state = "clean"
+    true
+}
+
+// Rebuild the pre-start record to check that neither scope nor the original
+// monotonic schedule changed. No later sample may renew the reserve.
+priv fn intact_setup(p: FixturePair) -> bool needs { std.sys.Fs } {
+    let frozen = p.clone()
+    frozen.phase = "fenced"
+    frozen.before = ""
+    for arm in mut frozen.arms {
+        let .Ok(initial) = try watch(arm.watch.scope, arm.watch.guard) else { return false }
+        arm.watch = initial
+        arm.started = false
+        arm.observed.clear()
+    }
+    let raw = std.json.encode(frozen)
+    std.enc.hex_32(std.crypto.sha256(raw)) == p.before && matches_leaf("${p.parent}/before.json", raw)
+}
+
+// A cached state cannot stand in for lost or mismatched witness records.
+priv fn witnessed(w: Watch) -> bool {
+    if w.state != "witnessed" || w.streams.len() != 2 { return false }
+    let .Ok(replay) = try watch(w.scope, w.guard) else { return false }
+    pressure(mut replay, w.streams[0], w.streams[1])
+    for sample in w.samples { take_census(mut replay, sample) }
+    std.json.encode(replay) == std.json.encode(w)
+}
+
+priv fn release_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
+    if p.phase != "observing" { return "reuse_denied" }
+    p.phase = "quarantine"
+    if !owned(p) { return "cleanup_unconfirmed" }
+    let intact = preflight(p).is_empty() && intact_setup(p)
+    let clean = intact
+    for arm in mut p.arms {
+        if !intact || !arm.started || !witnessed(arm.watch) ||
+            arm.observed != ["seed-verified", "scratch-verified", "github:synthetic-issue", "engine:synthetic-reply"] {
+            quarantine(mut arm.watch, "cleanup_unconfirmed")
+            clean = false
+        }
+    }
+    // Preserve both histories before any removal. Never recursively clean an
+    // unknown tree, nor retry a partial deletion on a later empty sample.
+    let tape = std.json.encode(p)
+    let journal = "${p.parent}/teardown.json"
+    if (try seal(journal, tape)).is_err() || !matches_leaf(journal, tape) { return "cleanup_unconfirmed" }
+    if clean {
+        let parent = p.parent.clone()
+        for arm in mut p.arms {
+            if !remove_arm(parent, mut arm) {
+                clean = false
+                break
+            }
+        }
+    }
+    if clean { p.phase = "clean" }
+    p.reports = fixture_reports(p)
+    let receipt = std.json.encode(p)
+    let path = "${p.parent}/cleanup.json"
+    if (try seal(path, receipt)).is_err() || !matches_leaf(path, receipt) {
+        p.phase = "quarantine"
+        return "cleanup_unconfirmed"
+    }
+    if clean { "" } else { "cleanup_unconfirmed" }
+}
+
+priv fn run_fixture(base: str, mode: str, guard: MockGuard) -> str needs { std.sys.Fs } {
+    let reason = fixture_gate(mode, guard)
+    if !reason.is_empty() { return reason }
+    let pair = allocate_fixture(base, "fixture-v1", guard) catch { e => return e.field.clone() }
+    let denied = start_fixture(mut pair)
+    if !denied.is_empty() { return denied }
+    for arm in mut pair.arms {
+        let scope = arm.watch.scope.clone()
+        let exit = Census { scope: scope.clone(), at: .Some(120), history: true, control: true,
+            sibling: true, rescue: false, leader_reaped: true, procs: 1, descriptors: 2,
+            reaper: .Some(""), live: .Some(1), zombies: .Some(0) }
+        take_census(mut arm.watch, exit)
+        take_census(mut arm.watch, Census { at: .Some(129), procs: 0, descriptors: 0,
+            reaper: .Some("$scope/child"), live: .Some(0), ..exit })
+    }
+    release_fixture(mut pair)
+}
+
+priv fn fixture_command(mode: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    // Fixed offline example only. No CLI or environment overrides for the guard.
+    let guard = MockGuard { owner: "observer", witness: "census", network_denied: true,
+        origin: .Some(100), ready: .Some(105), limits: FixtureLimits {
+            memory: .Some(1048576), tasks: .Some(4), cpu: .Some(10000), period: .Some(100000),
+            disk: .Some(4096), stdout: .Some(8), stderr: .Some(8), total: .Some(12),
+            work: .Some(20), reserve: .Some(10), expiry: .Some(40), outer: .Some(50) } }
+    let reason = run_fixture(".", mode, guard)
+    if !reason.is_empty() {
+        std.sys.Stdio.eprintln("Fixture refused: $reason; workloads=0")
+        return 2
+    }
+    std.sys.Stdio.write_out("Synthetic only: two roots cleaned; reference only; candidate NOT RUN; workloads=0\n")?
+    0
+}

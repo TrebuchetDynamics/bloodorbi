@@ -142,3 +142,32 @@ printf 'changed' >store-v1/public.bin
 chmod 400 store-v1/public.bin
 replay_refused dependencies
 echo 'BEQP replay smoke passed'
+
+# Private, single-writer disposable parent. Never follow or recycle a prior trial.
+scratch=$(mktemp -d "$root/.orbi/fixture.XXXXXX")
+(
+    cd "$scratch"
+    refused_fixture() {
+        status=0
+        timeout 5 "$reader" fixture "$1" >out 2>err || status=$?
+        test "$status" = 2 && test ! -s out || exit 1
+        grep -Fx "Fixture refused: $2; workloads=0" err
+    }
+    refused_fixture live live_unavailable
+    test ! -e fixture-v1
+    timeout 5 "$reader" fixture offline >out
+    grep -Fx 'Synthetic only: two roots cleaned; reference only; candidate NOT RUN; workloads=0' out
+    test ! -e fixture-v1/reference
+    test ! -e fixture-v1/candidate
+    test "$(cat fixture-v1/sibling)" = untouched
+    test -s fixture-v1/before.json
+    test -s fixture-v1/teardown.json
+    test -s fixture-v1/cleanup.json
+    cp fixture-v1/cleanup.json saved
+    refused_fixture live live_unavailable
+    refused_fixture offline root_unavailable
+    cmp saved fixture-v1/cleanup.json
+)
+# Only this reproducible, successful control is disposable. Leave failures for custody.
+rm -rf "$scratch"
+echo 'OBCS offline fixture smoke passed'
