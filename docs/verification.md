@@ -58,6 +58,42 @@ To run only the native suite vectors after bootstrap:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native)
 ```
 
+## Reproduce the Arch Linux PR check
+
+On a Linux x86-64-v3 Docker host with HTTPS access to Docker Hub, the Arch
+Linux Archive and GitHub releases, start at the clean, committed PR head:
+
+```sh
+git rev-parse HEAD
+time timeout 900 sh scripts/verify-arch
+```
+
+The [Arch job](../.github/workflows/arch.yml) uses Ubuntu 24.04 only as the
+Docker host. The [launcher](../scripts/verify-arch) pins the official Arch
+`base-devel-20261227.0.654923` **linux/amd64 manifest** by digest and uses only the
+matching `2026/12/27` package snapshot. Pacman provisions binutils, Clang, LLD,
+file, diffutils and strace inside the disposable container. The launcher drops to
+UID/GID 1000 with no capabilities or new privileges **before** unpacking
+`git archive HEAD`. No host mounts, `.git`, working edits, credentials or
+host compiler cache are passed in. The container and temporary tar are
+removed on exit; Docker may retain the public base image.
+
+Check the logged head, `ID=arch`, non-root UID, Clang, linker and Blood versions,
+and elapsed time. Expect the same clean-run results above. Only the first
+bootstrap needs the release download. `scripts/smoke` tests offline cache
+reuse with a rejecting `curl` and requires exit 1 for a changed archive and
+a damaged installation in its disposable copy. A pull, package, tracing,
+cache verification or native test failure fails the job; there is no host
+retry. Check the pinned manifest and snapshot availability or child tracing
+support rather than granting privileges or bypassing verification.
+
+For each attempt retain the **Arch Linux / native** and **Blood toolchain /
+smoke** check links with the PR head SHA. Compare both `version` and
+`--version` lines in both logs against `bloodorbi 0.1.0-dev` (exit 0).
+Missing or superseded checks are incomplete. Require both checks and
+independent review on the final head and record the merge before admitting
+dependent work. This check does not establish A1/A4 conformance.
+
 ## What `scripts/verify` runs
 
 The standalone [package](../bloodorbi/package.blood) lives below the root
