@@ -7,8 +7,9 @@ for deployment. It needs no new client implementation, but a process limit
 is not a request limit. No fallback. No change to the application or oracle.
 
 [#26](https://github.com/TrebuchetDynamics/bloodorbi/issues/26) · run/attempt
-`ce2317e6` · model/cost unknown · frozen base
-`ddb7803877fd52cffc94d97f9eeaf715f2109eaf` · [delivery #532 and review](https://github.com/TrebuchetDynamics/bloodorbi/pull/532)
+`ce2317e6` · model/cost unknown · initial base
+`ddb7803877fd52cffc94d97f9eeaf715f2109eaf` · integrated review base
+`1343436128f0e907d583719538664b24f4a199e2` · [delivery #532 and review](https://github.com/TrebuchetDynamics/bloodorbi/pull/532)
 · [head checks](https://github.com/TrebuchetDynamics/bloodorbi/pull/532/checks).
 Match the checkout SHA in the smoke log to the reviewed PR head.
 
@@ -93,16 +94,11 @@ empty trace and remove the temporary binary and trace. Exit 0 means **offline
 assertions only**; expect 11 options, both `Synthetic:` lines and
 `HTTPS BLOCKED: no independent guard or TLS receipts; requests=0`.
 
-**Negative control:** [smoke on dec82e0](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53098389411/job/164425513624)
-failed (exit 1) after two denied local sockets and an unexpected trace.
-The additional syscall wasn't logged. Locally the original `curl_version()`
-inventory triggered hostname lookup; simulating unavailable `/etc/hosts`
-under the same network denials reproduced that failure with denied Internet
-datagram sockets. Removing that call avoids the lookup; do not allowlist it.
-
 [Controlled transcripts](../../compat/https/main.blood) use the CLI status
 LF and field CRLF format, not live output. Synthetic limits: 256 bytes per
-frame, eight per body. Completion and cache match are injected facts.
+frame, eight per body. Only the first `\r\n\r\n` ends the headers. Count
+all subsequent bytes, including JSON whitespace. Completion and cache match
+are injected facts.
 
 | Input | Required observation |
 | --- | --- |
@@ -112,12 +108,54 @@ frame, eight per body. Completion and cache match are injected facts.
 | 302, denied 403 | Redirect and denial, never data |
 | 403 exhausted, 403/429 with delay | Cooldown; verify 429, 17 seconds, 7 remaining and reset 1234 independently for core, search and graphql |
 | 429 with oversized or disconnected body | Body fails; status, delay and quota still readable from the captured headers |
-| Dropped delay, wrong resource, missing reset, duplicate or joined fields | Reject evidence mismatch or return unknown |
+| 200 `[\r\n\r\n12]`, 429 `[\r\n\r\n123]` with delay 17 | Eight bytes: data. Nine bytes: oversize with delay and core quota intact |
+| 429 padded to 256 bytes, then 257 | Oversize with headers preserved at the frame cap; unknown beyond it |
+| Missing header boundary, dropped delay, wrong resource, missing reset, duplicate or joined fields | Reject evidence mismatch or return unknown |
 
-These tests compare parsing only. The status-only negative control failed
-on nonempty data (assertion, exit 101). A failing probe is not a reason to
-remove tracing or substitute a client. Restore the required tool or field
-and rerun on the exact revision.
+These tests compare parsing only. Restore the required tool or field on
+failure; never remove tracing or substitute a client.
+
+### Offline negative controls
+
+Reproduce from the bootstrapped root with the PR history present. The first
+case makes every 200 of accepted size look empty (equivalent to the original
+uncommitted status-only control). Expect assertion failure on nonempty data,
+exit 101. The second replays the **local GnuTLS diagnostic only**: on that
+build `openat` 36 read `/etc/hosts`. Simulating its absence during the old
+`curl_version()` inventory produced denied datagram sockets (old trace
+check: exit 1). The two `grep` checks below require both observations
+(exit 0 each). The index is host-specific, not a portable test; include
+`openat` in the trace or the injection may not take effect. [Original smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53098389411/job/164425513624)
+reported two denied local sockets and an unexpected trace (exit 1); the extra
+syscall wasn't logged, so its cause is not proven. Keep the lookup removed.
+
+```sh
+(
+set -eu
+umask 077
+mkdir -p .orbi
+trial=$(mktemp -d "$PWD/.orbi/negative.XXXXXX")
+trap 'rm -rf "$trial"' EXIT
+ln -s "$PWD/scripts" "$trial/scripts"
+unpack() {
+    git archive "$1" compat/https compat/https.sh >"$trial/src.tar"
+    tar -xf "$trial/src.tar" -C "$trial"
+}
+unpack 4b130a5db85c4bf6d5a2238924007fc080116513
+sed -i '/let \.Ok(items)/,/^    "data"$/c\    "empty"' "$trial/compat/https/main.blood"
+rc=0; (cd "$trial" && timeout 240 sh compat/https.sh) || rc=$?
+test "$rc" = 101
+unpack dec82e0b12354b9666f056732cc27702c37d7c93
+cd "$trial/compat/https"
+BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 90 ../../scripts/blood --frozen build --offline -o "$trial/probe"
+cd "$trial"
+timeout -k 2 8 env -i PATH=/usr/bin:/bin HOME="$trial" \
+    strace -f -qq -e signal=none -e trace=%net,openat -e inject=%net:error=EPERM \
+    -e inject=openat:error=ENOENT:when=36 -o diag ./probe </dev/null
+grep -q '/etc/hosts.*ENOENT.*INJECTED' diag
+grep -q 'socket(AF_INET.*SOCK_DGRAM.*EPERM.*INJECTED' diag
+)
+```
 
 ## Minimum downstream contract
 
@@ -180,7 +218,15 @@ Verified #5 [PR #80](https://github.com/TrebuchetDynamics/bloodorbi/pull/80),
 on `4e6dea333b39bea7654d7b335fc2a646565405dd`, [reported review pass and merge](https://github.com/TrebuchetDynamics/bloodorbi/issues/5#issuecomment-8249444631).
 Merge `e29927a9f406f00952830ddcc90210de0c01b4cd` is in ancestry, identical
 tree `a0cecc788489a9ccc3f8f11adb0da2e712a2e546`. No subsequent CLI, pin,
-bootstrap, launcher, smoke or verify script changes through the frozen base.
+bootstrap, launcher, smoke or verify script changes through the integrated base.
+
+**ODO-0009:** the 06:16:27 UTC pass covers only `4a1e9dc0c971426ba8262a5e70205e127b6846bd`.
+On `4b130a5db85c4bf6d5a2238924007fc080116513` after #530, [Arch passed](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53100013743/job/164430677877)
+but [Ubuntu stopped](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53100013723/job/164430677753)
+with exit 124 during storage, before HTTPS. Adding the [framing cases](https://github.com/TrebuchetDynamics/bloodorbi/pull/532#issuecomment-8274744225)
+to that parser failed the eight-byte assertion (exit 101 with `timeout 240 sh compat/https.sh`).
+Neither earlier revision supplies final evidence.
+
 Join `ce2317e6` to the marked Runner PR, actual final SHA/tree, focused
 transcript, both green head jobs, independent boundary review on that head,
 confirmed merge and later history. Revalidate changed heads. Neither a

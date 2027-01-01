@@ -22,9 +22,10 @@ priv fn number(value: str) -> Option<u64> {
 
 priv fn sample(raw: str) -> Option<Sample> {
     if raw.len() > 256 { return .None }
-    let parts = raw.split("\r\n\r\n")
-    if parts.len() != 2 { return .None }
-    let lines = parts[0].lines()
+    // Only the first blank line ends the headers. JSON whitespace counts as body bytes.
+    let separator = "\r\n\r\n"
+    let .Ok(end) = try raw.find(separator) else { return .None }
+    let lines = raw[0..end].lines()
     if lines.is_empty() { return .None }
     let first = lines[0].split(" ")
     if first.len() < 2 || first[0] != "HTTP/2.0" { return .None }
@@ -46,7 +47,8 @@ priv fn sample(raw: str) -> Option<Sample> {
         let .Some(seconds) = number(value) else { return .None }
         retry = .Some(seconds)
     }
-    .Some(Sample { status, resource, remaining, reset, retry, body: parts[1].clone() })
+    let body = raw[end + separator.len()..raw.len()].clone()
+    .Some(Sample { status, resource, remaining, reset, retry, body })
 }
 
 // Compare against the independent synthetic sender, not just an HTTP error code.
@@ -87,6 +89,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let ok = frame("200 OK", "", "[]")
     assert outcome(ok, true, false) == "empty"
     assert outcome(frame("200 OK", "", "[123456]"), true, false) == "data"
+    assert outcome(frame("200 OK", "", "[\r\n\r\n12]"), true, false) == "data"
+    assert outcome(ok.replace("\r\n\r\n", "\r\n"), true, false) == "unknown"
     for body in ["", "[", "[1,", "[]x", "{}"] {
         assert outcome(frame("200 OK", "", body), true, false) == "invalid"
     }
@@ -104,6 +108,13 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     // Body failure must not erase the refusal headers already observed.
     let large = limited.replace("[]", "[1234567]")
     assert outcome(large, true, false) == "oversize" && retained(large, "core")
+    let spaced = limited.replace("[]", "[\r\n\r\n123]")
+    assert outcome(spaced, true, false) == "oversize" && retained(spaced, "core")
+    let full = limited.clone()
+    for _ in limited.len()..256 { full.push(" ") }
+    assert outcome(full, true, false) == "oversize" && retained(full, "core")
+    full.push(" ")
+    assert outcome(full, true, false) == "unknown"
     assert outcome(limited, false, false) == "incomplete" && retained(limited, "core")
     assert outcome(limited.replace("429", "403"), true, false) == "cooldown"
     assert outcome(frame("403 Forbidden", "", "").replace("Remaining: 7", "Remaining: 0"), true, false) == "cooldown"
