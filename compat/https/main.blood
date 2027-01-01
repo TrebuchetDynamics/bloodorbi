@@ -2,7 +2,6 @@ namespace bloodorbi.https
 
 // Inventory only. Opaque option descriptors are never dereferenced.
 extern service Curl {
-    fn version() -> std.ffi.CStr = "curl_version"
     fn option(name: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "curl_easy_option_by_name"
 }
 
@@ -74,9 +73,8 @@ priv fn outcome(raw: str, complete: bool, cache_matches: bool) -> str {
     "data"
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     provide { Curl } {
-        std.sys.Stdio.write_out("${Curl.version().to_str()?}\n")?
         assert Curl.option(c"BLOODORBI_UNKNOWN") is .None
         for name in [c"CAINFO", c"SSL_VERIFYPEER", c"SSL_VERIFYHOST", c"PROTOCOLS_STR",
             c"FOLLOWLOCATION", c"HEADERFUNCTION", c"WRITEFUNCTION", c"XFERINFOFUNCTION",
@@ -103,6 +101,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
 
     let limited = frame("429 Too Many Requests", "Retry-After: 17\r\n", "[]")
     assert outcome(limited, true, false) == "cooldown"
+    // Body failure must not erase the refusal headers already observed.
+    let large = limited.replace("[]", "[1234567]")
+    assert outcome(large, true, false) == "oversize" && retained(large, "core")
+    assert outcome(limited, false, false) == "incomplete" && retained(limited, "core")
     assert outcome(limited.replace("429", "403"), true, false) == "cooldown"
     assert outcome(frame("403 Forbidden", "", "").replace("Remaining: 7", "Remaining: 0"), true, false) == "cooldown"
     for resource in ["core", "search", "graphql"] {

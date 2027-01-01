@@ -8,8 +8,9 @@ is not a request limit. No fallback. No change to the application or oracle.
 
 [#26](https://github.com/TrebuchetDynamics/bloodorbi/issues/26) · run/attempt
 `ce2317e6` · model/cost unknown · frozen base
-`ddb7803877fd52cffc94d97f9eeaf715f2109eaf` · [offline probe
-cf45cf6a1be9b052a4687fffeef73af70cd0d31d](https://github.com/TrebuchetDynamics/bloodorbi/tree/cf45cf6a1be9b052a4687fffeef73af70cd0d31d/compat/https).
+`ddb7803877fd52cffc94d97f9eeaf715f2109eaf` · [delivery #532 and review](https://github.com/TrebuchetDynamics/bloodorbi/pull/532)
+· [head checks](https://github.com/TrebuchetDynamics/bloodorbi/pull/532/checks).
+Match the checkout SHA in the smoke log to the reviewed PR head.
 
 **Missing infrastructure:** the base [workload gate](isolation.md) requires
 an independently owned disposable guard, including rescue after supervisor
@@ -42,8 +43,8 @@ The following narrower results are reproducible without a workload launch.
   [prove cancellation](subprocess.md#measured-controls).
 - **Distribution libcurl** `8.5.0-2ubuntu10.18`, GnuTLS 3.8.3, linked library
   SHA-256 `1a2c5e970db6cf797938981e1c6d03131dec28a402b73c14b5214a283e7af57b`.
-  The two-symbol [Blood binding](../../compat/https/package.blood) reads the
-  actual backend and option table, not `curl` CLI behavior. Eleven controls
+  The one-symbol [Blood binding](../../compat/https/package.blood) queries the
+  linked library's option table, not `curl` CLI behavior. Eleven controls
   present, invented name absent. Per [libcurl security guidance](https://curl.se/libcurl/security.html),
   require HTTPS only, disposable CA, [peer verification](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html)
   on and [hostname verification](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYHOST.html)
@@ -79,20 +80,25 @@ timeout 10 go version -m "$(command -v gh)"
 timeout 10 gh api --help
 timeout 10 gh help environment
 timeout 15 scripts/blood guide packages
-timeout 10 curl-config --ssl-backends
-sha256sum /usr/lib/x86_64-linux-gnu/libcurl.so
 timeout 240 sh compat/https.sh
 git diff --check
 ```
 
-[Driver](../../compat/https.sh): one frozen check, lint and build, one native
-probe with Stdio and the two inventory calls, empty environment except PATH
-and private HOME. `strace` forces network calls to fail. One ambiguous
-nonempty trace was repeated once: two denied `AF_UNIX` socket calls, no
-Internet sockets. Keep denials in force; any other trace fails. Temporary
-binary and trace removed. Exit 0 means **offline assertions only**; expect
-11 options, both `Synthetic:` lines and
+[Driver](../../compat/https.sh): one frozen check, lint and build. Record the
+Ubuntu development package's version and backend with `/usr/bin/curl-config`
+and hash its library; these are package facts, not TLS results. Run one
+native probe with Stdio and option lookup only, empty environment except
+PATH and private HOME. `strace` forces network calls to fail. Require an
+empty trace and remove the temporary binary and trace. Exit 0 means **offline
+assertions only**; expect 11 options, both `Synthetic:` lines and
 `HTTPS BLOCKED: no independent guard or TLS receipts; requests=0`.
+
+**Negative control:** [smoke on dec82e0](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53098389411/job/164425513624)
+failed (exit 1) after two denied local sockets and an unexpected trace.
+The additional syscall wasn't logged. Locally the original `curl_version()`
+inventory triggered hostname lookup; simulating unavailable `/etc/hosts`
+under the same network denials reproduced that failure with denied Internet
+datagram sockets. Removing that call avoids the lookup; do not allowlist it.
 
 [Controlled transcripts](../../compat/https/main.blood) use the CLI status
 LF and field CRLF format, not live output. Synthetic limits: 256 bytes per
@@ -105,6 +111,7 @@ frame, eight per body. Completion and cache match are injected facts.
 | 304 | Revalidated only on matching cache, otherwise stale |
 | 302, denied 403 | Redirect and denial, never data |
 | 403 exhausted, 403/429 with delay | Cooldown; verify 429, 17 seconds, 7 remaining and reset 1234 independently for core, search and graphql |
+| 429 with oversized or disconnected body | Body fails; status, delay and quota still readable from the captured headers |
 | Dropped delay, wrong resource, missing reset, duplicate or joined fields | Reject evidence mismatch or return unknown |
 
 These tests compare parsing only. The status-only negative control failed
