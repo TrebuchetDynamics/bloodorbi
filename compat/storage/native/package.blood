@@ -1,0 +1,15 @@
+Package {
+    name: "sqlite-probe"
+    entry: "bloodorbi.storage.main"
+    caps: [.Env, .Clock, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "sqlite3_sourceid", "sqlite3_compileoption_get", "sqlite3_libversion", "sqlite3_open", "sqlite3_close",
+            "sqlite3_busy_timeout", "sqlite3_prepare_v2", "sqlite3_bind_int",
+            "sqlite3_step", "sqlite3_finalize", "sqlite3_extended_errcode",
+            "sqlite3_db_cacheflush", "sqlite3_backup_init", "sqlite3_backup_step",
+            "sqlite3_backup_finish"
+        ]
+        linux: Link { libs: ["sqlite3"] }
+    }
+}

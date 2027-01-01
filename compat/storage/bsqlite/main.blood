@@ -1,0 +1,50 @@
+namespace bloodorbi.storage
+
+priv const OWNER: str = "INSERT INTO owner VALUES (?1)"
+priv const EVIDENCE: str = "INSERT INTO evidence VALUES (?1, ?1)"
+
+priv fn insert(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    assert db.exec_params(OWNER, [.Int(id)])? == 1
+    assert db.exec_params(EVIDENCE, [.Int(id)])? == 1
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, bsqlite.Error }
+{
+    let mode = std.sys.Env.arg(0)
+    if mode == .Some("contend") {
+        let start = std.sys.Clock.now()
+        let refused = try {
+            let peer = bsqlite.Database.open_rw("state.db")?
+            bsqlite.Database.close(move peer)
+            false
+        } catch { e => e is .Busy }
+        let ns = std.sys.Clock.now() - start
+        assert refused && ns < 2_000_000_000
+        std.sys.Stdio.write_out("open_rw Error.Busy after $ns ns\n")?
+        return
+    }
+    let db = bsqlite.Database.open_rw("state.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=EXTRA; BEGIN IMMEDIATE")?
+    if mode == .Some("init") {
+        let _ = db.exec("CREATE TABLE owner(id INTEGER PRIMARY KEY)")?
+        let _ = db.exec("CREATE TABLE evidence(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES owner)")?
+        let _ = db.exec("PRAGMA user_version=1")?
+        insert(mut db, 1)?
+        let _ = db.exec("COMMIT; BEGIN IMMEDIATE")?
+        insert(mut db, 9)?
+        let _ = db.exec("ROLLBACK")?
+        assert (try db.exec_params(OWNER, [.Int(1)])) is .Err(.Constraint)
+        assert db.last_constraint_kind() == .Some(.PrimaryKey)
+        assert (try db.exec_params(EVIDENCE, [.Int(9)])) is .Err(.Constraint)
+        assert db.last_constraint_kind() == .Some(.ForeignKey)
+        std.sys.Stdio.write_out("Error.Constraint PrimaryKey and ForeignKey\n")?
+    } else {
+        let _ = db.exec("CREATE INDEX by_owner ON evidence(owner_id); PRAGMA user_version=2")?
+        insert(mut db, 2)?
+        if mode == .Some("after") { let _ = db.exec("COMMIT")? } else { assert mode == .Some("before") }
+        std.sys.Stdio.write_out("ready\n")?
+        std.sys.Clock.sleep(std.time.millis(8000))
+    }
+}
