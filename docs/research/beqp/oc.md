@@ -142,6 +142,20 @@ also allows environment/identity routes. [Commands][] 18–30 CI secret and
 exports, browser callbacks and non-broker egress. Treat logs, local state,
 attachments, config, transcripts and tool output as sensitive.
 
+**Two different environment transfers.** A private child inherits the CLI
+process environment; [Process][] 86–97 removes the two password variables
+in stdio mode, not other credentials. A discovered managed service need not
+be a child at all: [Run][] 98–109 passes [Env][] 15–22 (all defined entries
+except `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD`) to [Target][]
+77–82 even on resume. Before prompt admission it sends `variables` via
+`PUT /api/session/{sessionID}/environment` to replace the local shell
+environment ([OpenAPI][] 5387–5455; [Session][] 253–260, HTTP 204). Explicit
+`--server` lacks that managed-service handle ([Connect][] 34–60). Start
+with an empty environment and allowlist only necessary nonsecret values;
+reject discovery before session selection, not just at the first tool ask.
+[Process][] 118–155 also enables model fetching, project config and file
+watching by default. A bundled catalog is not proof of offline operation.
+
 [Config][] 176–185 and [Updater][] 135–141, 211, 326–329, 543, 611–619,
 700 distinguish default notify, disable and auto installation (Brew or
 OpenCode update service; installer download possible). [Update-test][]
@@ -170,11 +184,13 @@ are not clearance to redistribute, submit data or execute.
   dependency graph, compiler, script and all helper/catalog/web input pins.
 - **Refuse npm and shell installer.** [Readme][] 46–59 and [Install][]
   70–183, 200–260, 384–411, 469ff select CPU/libc, registry and version,
-  unpack and move a binary and can change shell files. No independent
-  payload check found there. [CLI][] 7–10 source CJS bins differ from the
-  published `.exe` wrapper placeholder ([Pack][] 89–115); [Postinstall][]
-  17–40, 111–165, 202–210 selects optional binaries, links/copies, can run
-  npm again and executes a version probe. Disabling scripts is not an
+  unpack and move a binary and can change shell files. The download branch
+  can first invoke an existing CLI from PATH for `--version` ([Install][]
+  285–296, 449–454). No independent payload check found there. [CLI][]
+  7–10 source CJS bins differ from the published `.exe` wrapper placeholder
+  ([Pack][] 89–115); [Postinstall][] 17–40, 111–165, 202–210 selects
+  optional binaries, links/copies, can run npm again and executes a
+  version probe. Disabling scripts is not an
   equivalent install. Need verified wrapper, every selected payload, script
   and no fallback download or invocation during verification.
 - **Refuse** floating Brew, Arch/AUR, mise, Nix and container routes
@@ -213,12 +229,26 @@ message, 204) and POST `interrupt` (200). Wait is a separate experimental
 submission. Distinguish HTTP errors (e.g. 401 auth, 404 session, 409 conflict,
 502 skill load) from an accepted turn's later failure.
 
+**Readiness is not a body flag.** [Boot][] 130–151, 190–216, 282–321,
+336–366 binds before installing routes. Authenticated `GET /api/info` can
+already return identity fields with 503 while starting or stopping, or 500
+on failed boot. Neither status appears in that operation's [OpenAPI][] 9–48.
+The private URL line follows boot ([Boot][] 244; [Process][] 215–242), but
+neither that line nor a 200 info response proves a usable command channel.
+A managed restart also schedules recovery of sessions with unreleased
+execution claims ([Boot][] 201–203, 368–379); this is not event replay or
+a guarantee of exactly-once effects. Do not restart against prior state.
+
 For `opencode run --standalone --format json` with explicit model and text,
 the client selects a server and session **before** subscribing. It consumes
 the first stream item, creates a message ID, submits, then watches promotion,
-turns and jobs. The supervisor would need to preserve server instance,
-location, session lineage, prompt ID and content hash, attempt and ordered
-observations. One writer and one in-flight prompt per fresh root; never infer
+turns and jobs. The CLI does **not** forward that whole stream: [Loop][]
+182–186, 329–334, 396–435, 474–520 projects text, optional reasoning,
+`tool_use`, `step_start`, `step_finish`, `background_wait`, `retry` and
+`error`, not a prompt receipt or distinct final success record. The
+supervisor would need to preserve server instance, location, session
+lineage, prompt ID and content hash, attempt and ordered observations.
+One writer and one in-flight prompt per fresh root; never infer
 ownership from time alone. Distinguish queued → delivered → executing →
 terminal turn → reconciled tree → independently verified task. These are
 observer distinctions, not extra native acknowledgements. A queue receipt,
@@ -239,17 +269,17 @@ effect, not a pass.
 | Operation | Fit | Documented claim | Implementation and consequence | Test inventory | Runtime | Independent oracle: probe and reject |
 | --- | --- | --- | --- | --- | --- | --- |
 | run | D | [Commands][] 8–56 one shot, NDJSON | [Flags][] 420–470, [Dispatch][] 6–36, [Run][] 51–85, 150–154, [Loop][] 396–435: argv plus pipe (1 s readiness grace with argv); without argv read stdin; blank fails `You must provide a message`. JSON lines carry type, timestamp and session ID, not bidirectional commands | [Process-test][] 87, 153, 196 | unknown | PROTOCOL: compare scripted argv and delayed pipe; reject lost constraints, mixed diagnostics or phantom prompts |
-| private | A | [Commands][] 6–30 private server | [Private][] 19–71, [Self][] 5–10 spawn self `serve --stdio --port 0`, inherited env plus random Basic secret, stdin lease, 60 s URL-line timeout. [Process][] 236–242 ends lease on EOF | [Private-test][] 8, 39 owner death and startup stall | unknown | DISCOVERY: Require first accepted command within budget on authenticated pinned child; reject banner-only readiness and survivors |
-| attach | R | [Commands][] 6 specific URL or standalone | [Dispatch][] 9–14, [Connect][] 27–60: ordinary run reuses discovered service without version check else private; explicit server checks info for 5 s but only warns on version mismatch. Flags together fail `--server and --standalone cannot be combined` | [Connect-test][] 16, 67, 81 | unknown | DISCOVERY: present wrong version; refuse attachment, never share state; choose standalone alone after clearance |
-| discovery | P | [OpenAPI][] 9, 5675, 6872 info/readiness, model and provider lists | [Info][] 24–35 returns version, PID, paths, URLs and PTY capability, no explicit ready flag. [Providers][] 12–25, [Provider][] 349–392 report availability, not actual inference | [Info-test][] 4–13 addresses; [Provider-test][] 13–27 registry | unknown | DISCOVERY: compare GET `/api/info`, `/api/provider`, `/api/model` with probed capability and broker; no phantom tools |
-| api | D | [Commands][] 505–534 method/path or operation ID | [Request][] 19–53, 75–97 fetches server spec for operation lookup, streams bytes; mismatch ignored. [OpenAPI][] 5535, 10582 uses `session.message.list`, `session.permission.reply`, not necessarily client property names | [Request-test][] 8–34 | unknown | PROTOCOL: verify method, schema, status and error body per operation; reject wrong revision or unbounded stream waits |
+| private | A | [Commands][] 6–30 private server | [Private][] 19–71, [Self][] 5–10 spawn self `serve --stdio --port 0`, inherited env plus random Basic secret, stdin lease, 60 s URL-line timeout. [Process][] 236–242 ends lease on EOF | [Private-test][] 8, 39 owner death and startup stall | unknown | STARTUP: Require first accepted command within budget on authenticated pinned child; reject banner-only readiness and survivors |
+| attach | R | [Commands][] 6 specific URL or standalone; [OpenAPI][] 5387–5455 session environment | [Dispatch][] 9–14, [Connect][] 27–60: ordinary run reuses discovered service without version check and forwards environment as above, else private; explicit server checks info for 5 s but only warns on version mismatch. Flags together fail `--server and --standalone cannot be combined` | [Connect-test][] 16, 67, 81; [Target-test][] 83–102 mocked environment | unknown | DISCOVERY: present wrong version and inert environment marker; refuse attachment, no marker transfer or peer mutation |
+| discovery | P | [OpenAPI][] 9–48, 5675, 6872 info/readiness, model and provider lists | [Info][] 24–35 returns version, PID, paths, URLs and PTY capability, no explicit ready flag. [Providers][] 12–25, [Provider][] 349–392 report availability, not actual inference | [Info-test][] 4–13 addresses; [Provider-test][] 13–27 registry | unknown | DISCOVERY: compare GET `/api/info`, `/api/provider`, `/api/model` with probed capability and broker; no phantom tools |
+| api | D | [Commands][] 505–534 request to running server by method/path or operation ID; [Client][] 154–156 ensure can start service | [Request][] 19–53, 75–97 fetches server spec for operation lookup, streams bytes; unlike run, can start a managed service ignoring version ([Connect][] 55–65, 89–91). [OpenAPI][] 5535, 10582 uses `session.message.list`, `session.permission.reply`, not necessarily client property names | [Request-test][] 8–34; [Connect-test][] 16–65 adjacent | unknown | PROTOCOL: verify method, schema, status and error body per operation; reject implicit startup, wrong revision or unbounded stream waits |
 | sdk | S | [SDK][] 3–44 in-memory host; [Client][] 3–33 network client | [SDK-index][] 1–6, [Host][] 28–41 create SDK with aliases and deprecated singular session; host shares application process, no external lease boundary | [Create-test][] 10–42 server only, not SDK isolation | unknown | SESSION: inspect host identity; forbid embedding or borrowing host authority |
 | acp | S | [ACP-doc][] 3–8 editor agent | [ACP][] 23–56 starts private server, connects NDJSON stdin/stdout and exits directly; [ACP-agent][] 77–118 dispatches session methods including cancel | [ACP-test][] 30, 106 selections | unknown | PROTOCOL: separately pin and correlate requests and cancellation; never parse as CLI events or assume lease cleanup |
 | model | P | [Models][] 33–57 explicit choice, newest supported fallback | [Run][] 87–113, [Loop][] 239–242 switch model/agent. [Selection][] 108–149 explicit unavailable errors, else agent then previous then fallback; same-provider hook may redirect. [Catalog][] 386–408 and [Resolver][] 714–721 allow prior cross-project history, default or first supported text model | [Target-test][] 31, [Model-test][] 109–131 catalog, not billing | unknown | DISCOVERY: missing and valid provider/model#variant; verify broker endpoint, settings, retries, no substitution or inherited identity |
 | session | S | [Commands][] 41–68 continue or specify session | [Target][] 45–88, 106–130 adopts explicit location or latest for location; missing explicit ID can create under that ID, not fail closed. [Session][] 148–158 creates | [Target-test][] 31–57 | unknown | SESSION: precheck missing and peer IDs; forbid accidental fresh session, peer resume or location drift |
 | fork | D | [OpenAPI][] 1783 fork; [Commands][] 76–80 archive | [Run][] 59–63, 120–129 fresh worktree incompatible with resume; title/archive apply to new branch before admission. [Session][] 263–268 fork | [Archive-test][] 6, 83; [Target-test][] 57 | unknown | SESSION: compare parent, branch history and directory after fork; reject parent edits or treating archive as cleanup |
 | events | D | [Client][] 59–82 shared lazy subscription | [Event][] 10–35 GET `/api/event` SSE, `server.connected` with stream ID and 15 s heartbeat comments. [Feed][] 8, 43–45, 66–90 JSON data frames, 4,096 default queue; [Shared][] 52–83 filters include connection | [Feed-test][] 42–72, 104–133 | unknown | PROTOCOL: split frames, interleave locations and stall consumer; reject heartbeats as results and cross-talk |
-| replay | U | [OpenAPI][] 11740ff volatile; [Client][] 75–80 no auto reconnect | [Feed][] 66–69 fails overflowing subscriber; [Loop][] 70–75, 148–157, 245 rejects EOF, does not authenticate first item as readiness. New subscription cannot fill gaps | [Feed-test][] 176; [Prompt-test][] 940 durable session events distinct | unknown | PROTOCOL: sever before and after promotion; require fresh subscription and reconciliation, no assumed replay or duplicate execution |
+| replay | U | [OpenAPI][] 11740ff volatile; [Client][] 75–80 no auto reconnect | [Feed][] 66–69 fails overflowing subscriber; [Loop][] 70–75, 148–157, 245, 270–282 checks the first item only for EOF; later disconnect rejects the event wait, not necessarily pending HTTP calls ([Run][] 81–86 selects `noTimeoutFetch`). New subscription cannot fill gaps | [Feed-test][] 176; [Prompt-test][] 940 durable session events distinct | unknown | PROTOCOL: sever before and after promotion; require fresh subscription and reconciliation, no assumed replay or duplicate execution |
 | admission | D | [OpenAPI][] 2365ff `POST /api/session/{sessionID}/prompt` returns 200 `data` inbox user, not final answer | [Session][] 387–417 forwards id/text/files/delivery/resume. [Admission][] 173–211 admits and normally pokes; `resume:false` suppresses wake. [Loop][] 182–186, 246–253 uses `steer`, matches `session.inbox.delivered` inboxID to generated ID | [Prompt-test][] 993–1045; [Loop-test][] 800 | unknown | PROTOCOL: park then wake; distinguish queue, promotion and start; reject premature terminal or extra charge |
 | retry | S | [OpenAPI][] 2365ff includes 409 | [Inbox][] 166–195 reuses matching session/type by ID before preparing new data; changed text need not conflict. [Session][] 405–412 maps durable conflict. [Admission][] 208 can poke again | [Prompt-test][] 1045–1137 changed payload, delivery, concurrent duplicates | unknown | PROTOCOL: lose reply, compare original bytes and effects before retry; reject changed payload under same ID or double write |
 | busy | S | [OpenAPI][] 4021–4152 inbox list/cancel/update | [Inbox][] 55–65, 281–311 steers at step boundaries vs queued input; [Session][] 219–223 active only in this process. Multiple prompts can share a turn | [Queue-test][] 26–41 | unknown | SESSION: overlap queue, steer and compact; reject lost order, second writer or interpreting idle as empty inbox |
@@ -558,9 +588,10 @@ original ref and investigate drift; do not update the digest to hide it.
 The controls guard specific text, not arbitrary paraphrases. Line meaning,
 contradictions, scope, legal conclusions and admission need human review.
 
-Nine requested group mappings; zero independent OpenCode groups executed
-or evaluated. Assertion IDs/counts not yet frozen, no coverage rate. Native
-BloodOrbi tests and OBCS reader, registry and result checks are separate.
+Nine requested group mappings plus STARTUP; zero independent OpenCode
+groups executed or evaluated. Assertion IDs/counts not yet frozen, no
+coverage rate. Native BloodOrbi tests and OBCS reader, registry and result
+checks are separate.
 Before credit, freeze all modes and reconcile expected/executed/evaluated
 ID sets including forbidden effects; calibrate pass, wrong answer, hang,
 crash and skip. Bind verification, independent checks, review and actual
@@ -590,7 +621,7 @@ fn problem(page: str) -> str {
     expected.push(" admission:D retry:S busy:S finish:A error:D tools:P policy:P answer:R forms:S child:P jobs:P")
     expected.push(" mcp:P plugins:P files:D images:P vision:U compact:P signal:P interrupt:P media:U provenance:V")
     if rows != expected.split(" ") { return "matrix" }
-    if std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(page))) != "c7982f0b991dad72c40b863dc8a050dc1753a791764ed509c683ce72081f8d97" { return "ledger" }
+    if std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(page))) != "92a77195a89d70c8da42c23d330e2aee6fe2ef206f44638c9e5ddc3852708cea" { return "ledger" }
     ""
 }
 
