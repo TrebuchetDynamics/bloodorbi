@@ -196,9 +196,13 @@ priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mu
 }
 
 priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
+    conclude_with(l, end, [])
+}
+
+priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
-    let causes = Vec.new<str>()
+    let causes = violations.clone()
     let complete = true
     let result = match end.state {
         "missing-tool" | "refused" => "BLOCKED",
