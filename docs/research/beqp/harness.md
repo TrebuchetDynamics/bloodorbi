@@ -288,8 +288,10 @@ timeout 60 scripts/blood run --offline "$p/harness-check.blood" -- "$p/harness.m
 
 Expect exit 0, 20 definitions and checks, synthetic controls passed; the
 second adds 16 unchanged core definitions. The check mutates disposable text
-for duplicate ID, missing and unknown workload, bounded fold claim, absent
-Pi, warm mismatch, unit drift, missing validity and unknown obligation.
+for duplicate ID (including an indented row), missing and unknown workload,
+bounded fold claim, absent Pi, warm mismatch, unit drift, missing or pending
+validity and unknown obligation. Reserve pipes for tables and begin each
+row with a pipe in column one.
 Changing `MiB` to `MB` in a private copy must give exit 1 and
 `HOLD definition BO10X-HARNESS-003`. Restore the reviewed text or propose a
 new revision. Replay the original [measurement records](../measurement-format.md)
