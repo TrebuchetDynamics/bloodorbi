@@ -66,7 +66,7 @@ priv struct Workload {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct EngineIdentity { engine: str, owner: str, digest: str }
+priv struct EngineIdentity { engine: str, owner: str, generation: str, digest: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -75,7 +75,7 @@ priv struct Environment {
     runtime: Vec<EngineIdentity>
 }
 
-priv fn check_environment(p: Environment) fails { Invalid } {
+priv fn check_environment(p: Environment, generation: str) fails { Invalid } {
     if !hex_pin(p.source, 40) || !hex_pin(p.inventory, 64) || !hex_pin(p.adapter, 64) { fail problem("environment") }
     if p.schema == "environment-v1" {
         if p.history != HISTORY || p.opencode != "unknown" || !p.runtime.is_empty() ||
@@ -90,20 +90,24 @@ priv fn check_environment(p: Environment) fails { Invalid } {
     let count: u64 = if p.profile == "self-hosted" { 2 } else { 1 }
     if p.runtime.len() != count { fail problem("runtime") }
     for r in p.runtime {
-        if !token(r.engine) || !token(r.owner) || !hex_pin(r.digest, 64) { fail problem("runtime") }
+        if !token(r.engine) || !token(r.owner) || !unsigned(r.generation) || !hex_pin(r.digest, 64) { fail problem("runtime") }
     }
+    if p.profile != "supported" && p.runtime[0].generation != generation { fail problem("runtime") }
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Campaign {
-    schema: str, id: str, revision: str, generation: str, registry: str, endpoint: str, unit: str,
+    schema: str, id: str, revision: str, generation: str, track: str, stratum: str, cache: str,
+    tier: str, pair: str, order: str, role: str, registry: str, endpoint: str, unit: str,
     capabilities: str, baseline: str, workload: Workload, reference: Environment, candidate: Environment,
     stable: str, fallback: str, suite: str, assertion: str, evaluator: str, obcs: str, effects: str,
     configuration: str, clock: str, sampling: str, authority: str, quota: str, price: str
 }
 
 priv fn check_cell(c: Campaign, r: ChallengeRegistry) fails { Invalid } {
+    if !"A B C D".split(" ").contains(c.track) || !token(c.stratum) || !token(c.cache) || !token(c.pair) ||
+        !(c.order == "reference-first" || c.order == "candidate-first") || !token(c.role) { fail problem("cell") }
     let w = c.workload
     if w.schema != "workload-v1" || !positive(w.revision) || !hex_pin(w.manifest, 64) ||
         !(w.license == "synthetic" || w.license == "licensed") || !token(w.shape) || !token(w.load) || !unsigned(w.seed) {
@@ -112,6 +116,12 @@ priv fn check_cell(c: Campaign, r: ChallengeRegistry) fails { Invalid } {
     for row in r.rows {
         if row.id != c.endpoint { continue }
         if !row.workloads.split(" ").contains(w.id) { fail problem("workload") }
+        let tiers = match row.id {
+            "BO10X-STORAGE-001" => "primary exploratory-50x exploratory-100x",
+            "BO10X-RECOVERY-001" => "median p95",
+            _ => "primary"
+        }
+        if !tiers.split(" ").contains(c.tier) { fail problem("cell") }
         if c.capabilities != row.obcs { fail problem("capability") }
         if !row.units.split(",").contains(c.unit) { fail problem("unit") }
         let ladder = if c.unit == "issues" { "r1" } else { "none" }
@@ -130,12 +140,13 @@ priv fn read_campaign(r: ChallengeRegistry, base: [u8], freeze: str, raw: [u8]) 
     if c.registry != REGISTRY_V2 || sha(std.json.encode(r)) != c.registry { fail problem("registry") }
     if !token(c.id) || !positive(c.revision) || !unsigned(c.generation) { fail problem("identity") }
     let b = read_baseline(base)?
-    if c.baseline != "bo10x-368-v1:${sha(base)}" || b.profile != c.reference.profile || b.source != c.reference.source {
+    if b.profile == "candidate" || b.profile == "self-hosted" || c.baseline != "bo10x-368-v1:${sha(base)}" ||
+        b.profile != c.reference.profile || b.source != c.reference.source {
         fail problem("baseline")
     }
     if c.candidate.profile != "candidate" && c.candidate.profile != "self-hosted" { fail problem("candidate") }
-    check_environment(c.reference)?
-    check_environment(c.candidate)?
+    check_environment(c.reference, c.generation)?
+    check_environment(c.candidate, c.generation)?
     check_cell(c, r)?
     if !token(c.authority) { fail problem("authority") }
     if !positive(c.quota) { fail problem("quota") }
@@ -148,14 +159,20 @@ priv fn read_campaign(r: ChallengeRegistry, base: [u8], freeze: str, raw: [u8]) 
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct OdoEntry { schema: str, id: str, revision: str, kind: str, note: str, utc_ns: str, locator: str, digest: str }
+priv struct OdoEntry {
+    schema: str, id: str, revision: str, kind: str, note: str, utc_ns: str, locator: str, digest: str,
+    correction: Vec<Correction>
+}
 
-priv fn read_odo(r: ChallengeRegistry, freeze: str, raw: [u8]) -> OdoEntry fails { Invalid } {
+priv fn read_odo(r: ChallengeRegistry, freeze: str, raw: [u8], prior: Option<OdoEntry>) -> OdoEntry fails { Invalid } {
     let o = measurement<OdoEntry>(raw)?
     if o.schema != "odo-v1" { fail problem("schema") }
     if sha(raw) != freeze { fail problem("freeze") }
     if !positive(o.revision) || !text(o.note) || !token(o.locator) || !hex_pin(o.digest, 64) { fail problem("evidence") }
     if o.utc_ns != "unknown" && !wall(o.utc_ns) { fail problem("clock") }
+    if prior is .Some(old) {
+        if old.id != o.id || !corrects(o.revision, o.correction, old.revision, old) { fail problem("correction") }
+    } else if o.revision != "1" || !o.correction.is_empty() { fail problem("correction") }
     for row in r.rows {
         if !row.odo.split(" ").contains(o.id) { continue }
         let kind = if o.id == "ODO-0004" { "positive" } else { "incident" }
@@ -180,6 +197,13 @@ priv struct Exposure { decision: str, item: str, result: str }
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Correction { previous: str, reason: str, actor: str, approval: str, utc_ns: str }
+
+priv fn corrects<T: std.Json>(revision: str, links: Vec<Correction>, prior: str, record: T) -> bool {
+    let n = std.num.parse_u64(revision) ?? 0
+    if n < 2 || prior != "${n - 1}" || links.len() != 1 { return false }
+    let link = links[0]
+    link.previous == sha(std.json.encode(record)) && token(link.reason) && token(link.actor) && token(link.approval) && wall(link.utc_ns)
+}
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -295,11 +319,8 @@ priv fn link_sample(c: Campaign, prior: Vec<Reading>, s: Reading) fails { Invali
             if std.json.encode(old) == std.json.encode(s) { fail problem("duplicate") }
             fail problem("conflict")
         }
-        if s.correction.len() != 1 { continue }
-        let link = s.correction[0]
-        let revision = std.num.parse_u64(s.revision) ?? 0
-        if revision > 1 && old.revision == "${revision - 1}" && sha(std.json.encode(old)) == link.previous &&
-            token(link.reason) && link.actor == c.authority && token(link.approval) && wall(link.utc_ns) { linked = true }
+        if s.correction.len() == 1 && s.correction[0].actor == c.authority &&
+            corrects(s.revision, s.correction, old.revision, old) { linked = true }
     }
     if !linked { fail problem("correction") }
 }
@@ -307,11 +328,18 @@ priv fn link_sample(c: Campaign, prior: Vec<Reading>, s: Reading) fails { Invali
 priv fn audit_samples(c: Campaign, inputs: [Submission]) -> SampleAudit fails { Invalid } {
     if inputs.len > 128 { fail problem("batch") }
     let report = SampleAudit { samples: [], rows: [] }
+    let owners = Map.new<str, MeasurementKey>()
     for input in inputs {
         let digest = if input.bytes.len() > LIMIT { "" } else { sha(input.bytes) }
         let reason = try {
             let s = read_sample(c, input.expected, input.bytes)?
             link_sample(c, report.samples, s)?
+            // One frozen cohort per batch. Only a correction of the same
+            // observation may retain its events. Reserve nothing on refusal.
+            for e in s.events {
+                if owners.lookup("${e.decision}:${e.item}") is .Some(owner) && owner != s.key { fail problem("receipt") }
+            }
+            for e in s.events { owners.insert("${e.decision}:${e.item}", s.key.clone()) }
             report.samples.push(s)
             "accepted"
         } catch { e => e.field.clone() }

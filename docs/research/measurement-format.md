@@ -39,7 +39,7 @@ printf '%s' "$sample" | sha256sum
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'measurement:')
 ```
 
-Expect 12 executed and passed, none skipped or refused. The [native fixtures](../../obcs/measurement_tests.blood)
+Expect 15 executed and passed, none skipped or refused. The [native fixtures](../../obcs/measurement_tests.blood)
 replay positives twice. Independently follow these edges, hashing each file
 or single JSON line as-is without the Markdown line ending:
 
@@ -53,7 +53,7 @@ or single JSON line as-is without the Markdown line ending:
    to [#357](reference-profiles.md) at `d6a9fc4`,
    `fcf8342d0cdba1cfdc9501b1abc8c0456e0f2aded7e219a9eef1981b5e414ffe`.
    The sample's `key.campaign` must match the independent freeze
-   `0b5f1459d870521be396d211096d0aa60d568b79269930d9d0ca1e4c38929909`.
+   `55b4982fbbf78ddd3157a94ae1d2913904509a14229c4fa1dcf820dbbce08b23`.
    An altered assertion or source with that pin gives `freeze`. Restore the
    original or freeze a new campaign and collect fresh samples. Never learn
    a replacement pin from the submitted record.
@@ -63,17 +63,17 @@ or single JSON line as-is without the Markdown line ending:
    both revisions; neither supersession nor a retry deletes a failed attempt.
 
 ```json
-{"schema":"sample-v1","key":{"campaign":"0b5f1459d870521be396d211096d0aa60d568b79269930d9d0ca1e4c38929909","generation":"0","arm":"reference","run":"run-1","attempt":"9007199254740993"},"revision":"1","receipt":"r1","locator":"raw-1","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sanitized":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start_utc_ns":"1700000000000000000","end_utc_ns":"1700000000000000030","elapsed_ns":"30","outcome":"completed","state":"observed","unit":"issues","value":"10","exposure":"","trials":[{"ladder":"r1","size":"1","receipt":"p1","verdict":"pass"},{"ladder":"r1","size":"10","receipt":"p2","verdict":"pass"},{"ladder":"r1","size":"100","receipt":"p3","verdict":"failure"}],"events":[],"correction":[]}
+{"schema":"sample-v1","key":{"campaign":"55b4982fbbf78ddd3157a94ae1d2913904509a14229c4fa1dcf820dbbce08b23","generation":"0","arm":"reference","run":"run-1","attempt":"9007199254740993"},"revision":"1","receipt":"r1","locator":"raw-1","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sanitized":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start_utc_ns":"1700000000000000000","end_utc_ns":"1700000000000000030","elapsed_ns":"30","outcome":"completed","state":"observed","unit":"issues","value":"10","exposure":"","trials":[{"ladder":"r1","size":"1","receipt":"p1","verdict":"pass"},{"ladder":"r1","size":"10","receipt":"p2","verdict":"pass"},{"ladder":"r1","size":"100","receipt":"p3","verdict":"failure"}],"events":[],"correction":[]}
 ```
 
 ```json
-{"previous":"cb44956646ba9278d06423a93f163406553e4f2b6e7aa6377cc5bdf7afc9ba64","reason":"timing","actor":"observer","approval":"review-2","utc_ns":"1700000000000000040"}
+{"previous":"6891f33f75994281082f8f1b322a98d24e1e01e632a4b7ba3dbe8cde40743a0b","reason":"timing","actor":"observer","approval":"review-2","utc_ns":"1700000000000000040"}
 ```
 
 [ODO](observatory.md) is a separate input, not a result. Synthetic example:
 
 ```json
-{"schema":"odo-v1","id":"ODO-0004","revision":"1","kind":"positive","note":"review �","utc_ns":"-1","locator":"report-4","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"schema":"odo-v1","id":"ODO-0004","revision":"1","kind":"positive","note":"review �","utc_ns":"-1","locator":"report-4","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","correction":[]}
 ```
 
 ## Schema and compatibility
@@ -94,13 +94,24 @@ and attempt are exact strings, not floating-point numbers.
 | Record / revision | Accepted binding | Refusal / compatibility |
 |---|---|---|
 | `registry-v2` | `read_challenges`: exact r2 index and definition pin, all 16 rows | No r1 substitution, omitted, reordered or edited rows |
-| `odo-v1` | `read_odo` with independent revision pin, ODO-0001–0008, positive 0004 or incident, nonblank note ≤512 bytes, UTC or `unknown`, original locator and digest | Unknown ID, changed bytes or reclassification refused |
+| `odo-v1` | `read_odo` with independent revision pin, ODO-0001–0008, positive 0004 or incident, nonblank note ≤512 bytes, UTC or `unknown`, original locator and digest | Unknown ID, changed bytes or reclassification refused. Supply no prior and `correction:[]` for revision 1, then the checked prior for the same ID and one correction as below |
 | `baseline-v1` | B0 reconstruction, B1 report, B2 instrumented, B3 controlled, B4 longitudinal; profile, version, source and original evidence | #357 historical, deployed, release and upstream tuples fixed separately; supported, candidate and self-hosted require their own pins. No promotion by stage |
 | `workload-v1` | Nested `workload` in the campaign: W01–W21 where mapped, revision, synthetic or licensed manifest pin, shape, load, seed, ladder | No dangling W, unsupported capabilities or substitution at the same freeze |
 | `environment-v1` | Campaign `reference` example: #357 history, slot 11 `unknown`, empty runtime list | Replay only; cannot fill a historical gap or install an engine by relabeling |
-| `environment-v2` | Campaign `candidate` example: separate supported, candidate or self-hosted identity. History `not-applicable`; OpenCode slot `unknown`, `not-applicable` or observed digest. Runtime triples `(engine, owner, digest)`, one or controller then worker for self-hosted | v1 and v2 can coexist, not be coerced. `pi`, `pi-bolt`, `custom-wrapper`, `pi-blood`, `bloodborne`, `opencode` and new tokens have distinct bytes. Owner or digest swap invalidates the freeze |
-| `campaign-v1` | `read_campaign` with checked registry, baseline bytes and external SHA-256. Ordered reference and candidate, previous stable and fallback, cell, generation, authority and positive quota | Missing pins or unknown revision block dependent rows, even with plausible measurements |
+| `environment-v2` | Campaign `candidate` example: separate supported, candidate or self-hosted identity. History `not-applicable`; OpenCode slot `unknown`, `not-applicable` or observed digest. Runtime `(engine, owner, generation, digest)`, one or controller then worker for self-hosted. Candidate/controller generation matches campaign; worker generation pinned separately | v1 and v2 can coexist, not be coerced. `pi`, `pi-bolt`, `custom-wrapper`, `pi-blood`, `bloodborne`, `opencode` and new tokens have distinct bytes. Owner or digest swap invalidates the freeze |
+| `campaign-v1` | `read_campaign` with checked registry, baseline bytes and external SHA-256. Historical, deployed, release, upstream or supported reference versus candidate or self-hosted arm, previous stable and fallback, cell, generation, authority and positive quota | Missing pins or unknown revision block dependent rows, even with plausible measurements |
 | `sample-v1` | `audit_samples` with externally supplied key per input. Revision 1 has `correction:[]`; later revisions need the immediate prior digest for the same key, reason, authority actor, approval reference and UTC | No overwrite, branch at the same revision, orphan link or cross-arm receipt reuse |
+
+Each `campaign-v1` freezes **one paired cell**. The sample's `key.campaign`
+therefore binds track A–D, stratum (including class), cache profile, pair ID,
+order (`reference-first` or `candidate-first`), role and workload seed. Use
+separate pins for each pair or change of conditions. `tier` is `median` or
+`p95` for 07, `primary` otherwise, with `exploratory-50x` and `exploratory-100x`
+also allowed for 01. These identify strata, not computed statistics. Use
+`audit_samples` only with the unchanged result of `read_campaign`. Likewise,
+`read_odo` takes the checked registry. ODO correction actor and approval are
+opaque IDs covered by the independent revision pin. For both kinds of
+correction `previous` hashes the exact accepted preceding bytes.
 
 Unknown schema revisions fail closed. Keep originals and obtain a separately
 reviewed reader rather than stripping extensions. The campaign pins suite,
@@ -139,7 +150,9 @@ Count each decision/item once, including `claimed`, `unclaimed` and
 `bad-unclaimed`. Two bad among ten unclaimed in 100 selections means 2/100,
 not 2/10. For deliveries the pair denotes run/attempt and only `affected`
 or `unaffected` applies. Replays add nothing; conflicting results refuse the
-record. Zero exposure is `undefined`, not observed zero. `incomplete` retains
+record. Within the frozen cohort a receipt pair belongs to one sample key,
+including its corrections. Reuse under another attempt or arm gives `receipt`
+even when the outer evidence and receipt differ. Zero exposure is `undefined`, not observed zero. `incomplete` retains
 partial events. Outside row 15 require empty `events` and `exposure`; outside
 12 require empty `trials`.
 
@@ -164,7 +177,7 @@ provides neither persistent uniqueness nor independent custody.
 |---|---|
 | `batch`, `size` | Over limit; obtain a bounded independent capture, never trim |
 | `json`, `noncanonical`, `schema` | Invalid shape/encoding, writer mismatch or unsupported version; recover original bytes |
-| `registry`, `endpoint`, `capability`, `workload`, `ladder`, `unit` | Unknown or mismatched definition; restore r2 and its cell |
+| `registry`, `endpoint`, `capability`, `cell`, `workload`, `ladder`, `unit` | Unknown or mismatched definition; restore r2 and its cell |
 | `freeze`, `id`, `identity`, `stage`, `source`, `profile`, `history`, `baseline`, `candidate`, `environment`, `runtime`, `pin` | Absent, changed or mismatched identity; verify exact inputs or start a new freeze |
 | `odo`, `kind`, `evidence`, `authority`, `quota`, `clock` | Missing or invalid source, rights, limits or time; hold for independent evidence |
 | `outcome`, `state`, `value`, `bracket`, `verdict`, `exposure`, `rate` | Invalid observation or denominator; retain the original, record gaps explicitly |
