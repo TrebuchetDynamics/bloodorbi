@@ -356,12 +356,23 @@ fn example(ok: u64, n: u64, empty_ms: u64, vision: str, menu: str) -> str {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let page = std.sys.Fs.read_text(std.os.args()[0])?
-    let ids = ""
+    let ids = Vec.new<str>()
+    let in_rows = false
     for line in page.lines() {
-        if !line.starts_with("| ") || line.starts_with("| -") { continue }
+        if !in_rows {
+            in_rows = line.starts_with("| --- |")
+            continue
+        }
+        if line.trim().is_empty() {
+            in_rows = false
+            continue
+        }
         let c = line.split("|")
+        if c.len() < 3 || !c[0].trim().is_empty() || !c[c.len() - 1].trim().is_empty() {
+            std.sys.Stdio.eprintln("Expected a table row enclosed by pipes")
+            return 2
+        }
         let id = c[1].trim()
-        if id == "ID" || id == "Group" || id == "Example" { continue }
         let size = if id.starts_with("X") { 9 } else if id.starts_with("E") || id.starts_with("H") { 8 } else { 5 }
         if c.len() != size {
             std.sys.Stdio.eprintln("Wrong column count: $id")
@@ -373,7 +384,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
                 return 1
             }
         }
-        ids.push(" $id")
+        ids.push(id.clone())
         if size == 9 {
             let result = example(std.num.parse_u64(c[2].trim())?, std.num.parse_u64(c[3].trim())?,
                 std.num.parse_u64(c[4].trim())?, c[5].trim(), c[6].trim())
@@ -383,10 +394,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
             }
         }
     }
-    let expected = " E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 E14 E15"
+    let expected = "E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 E14 E15"
     expected.push(" DISCOVERY STARTUP PROTOCOL SESSION PROMPT TOOLS PERMISSIONS CANCELLATION RECOVERY CONTEXT USAGE VISION ISOLATION CLEANUP PROVENANCE")
     expected.push(" H01 H02 H03 H04 H05 H06 H07 H08 H09 H10 H11 H12 H13 X1 X2 X3 X4 X5 X6")
-    if ids != expected {
+    if ids != expected.split(" ") {
         std.sys.Stdio.eprintln("Missing, duplicate or misordered row")
         return 1
     }
