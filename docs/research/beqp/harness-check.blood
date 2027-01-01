@@ -1,0 +1,196 @@
+namespace bloodorbi
+
+// Offline document regression check, not an enrollment reader or a scorer.
+// Compare the two tables to the issue's ordered keys, not just their lengths.
+fn annex(page: str) -> str {
+    let keys = [
+        "001 | H01 | new | R cold Pi | launch | ms | ↓",
+        "002 | H01 | new | R warm Pi | reuse | ms | ↓",
+        "003 | H01 | 03 | R warm Pi | idle | MiB | ↓",
+        "004 | H01 H09 | new | R cold Pi | active | MiB | ↓",
+        "005 | H05 | new | R cold Pi | tools | ms | ↓",
+        "006 | H05 | new | R cold Pi | edits | pairs/s | ↑",
+        "007 | H06 | 07 | R cold Pi | restore | ms | ↓",
+        "008 | H06 | new | R warm Pi | recall | fraction | ↑pp",
+        "009 | H04 | new | R warm Pi | turns | tokens/turn | ↓",
+        "010 | H04 H13 | 10 | I cold Pi | delivery | currency/delivery | ↓",
+        "011 | H12 | new | I cold Pi | stop | ms | ↓",
+        "012 | H12 | 07 | I cold Pi | W11 | ms | ↓",
+        "013 | H09 H12 | 08 | I cold Pi | release | units/100 completions | ↓0",
+        "014 | H09 | 12 | I cold Pi | W14 | workloads | ↑",
+        "015 | H10 H03 | new | I cold Pi | BO10X-BLOOD-CODING | fraction | ↑pp",
+        "016 | H11 | new | V cold Pi | visual | fraction | ↑pp",
+        "017 | H12 | 09 | I cold Pi | repeats | starts/100 assignments | ↓",
+        "018 | H07 H02 | new | R warm Pi | exchanges | CPU ms/exchange | ↓",
+        "019 | H13 H02 | new | I cold Pi | upgrade | hours/release | ↓",
+        "020 | H12 H03 H08 | 11 | I cold Pi | operation | deliveries/h | ↑"
+    ]
+    let refs = [
+        "STARTUP PROTOCOL | G1 G2 | none", "STARTUP SESSION | G1 G3 M2 | none",
+        "SESSION ISOLATION | G3 M4 | none", "TOOLS ISOLATION | G3 L4 M4 | none",
+        "TOOLS PERMISSIONS | G4 M1 | none", "TOOLS ISOLATION | G4 M2 | none",
+        "SESSION RECOVERY | G3 L2 | none", "CONTEXT PROMPT | G4 M1 | none",
+        "CONTEXT USAGE | G4 G5 | none", "USAGE PROVENANCE | G5 M4 P1 | ODO-0009",
+        "CANCELLATION CLEANUP | G3 M4 | none", "RECOVERY SESSION | L2 L3 | none",
+        "CLEANUP ISOLATION | G3 L4 M2 | ODO-0001", "ISOLATION CLEANUP | L4 M4 | none",
+        "PROMPT TOOLS | G4 P1 | ODO-0009", "VISION ISOLATION | N2 N3 N4 | ODO-0009",
+        "STARTUP RECOVERY USAGE | G1 G2 L3 | ODO-0002 ODO-0009 ODO-0010",
+        "PROTOCOL | G2 G5 | none", "DISCOVERY PROVENANCE | P1 P4 | none",
+        "PROVENANCE CLEANUP | L1 L2 P1 | ODO-0002 ODO-0009"
+    ]
+    let n: u64 = 0
+    let m: u64 = 0
+    let boundaries = Vec.new<str>()
+    for line in page.lines() {
+        if !line.starts_with("|") || line.starts_with("|---") || line.starts_with("| ID |") ||
+           line.starts_with("| Row |") || line.starts_with("| Boundary |") { continue }
+        let c = line.split("|")
+        let id = c[1].trim()
+        if id == "R runtime" || id == "I integrated controller" || id == "V visual" {
+            if c.len() != 7 { return "arm count $id" }
+            for arm in 2..6 {
+                if c[arm].trim() != "— / — / — / — / — / —" { return "expected pending cell $id" }
+            }
+            boundaries.push(id.clone())
+            continue
+        }
+        if id.starts_with("BO10X-") {
+            if n >= keys.len() || c.len() != 10 || !line.starts_with("| BO10X-HARNESS-${keys[n]} | ") ||
+               c[8].trim().is_empty() || !c[9].is_empty() { return "definition $id" }
+            n += 1
+        } else {
+            if m >= refs.len() || c.len() != 8 || id != keys[m].split(" ")[0] ||
+               !line.ends_with(" | ${refs[m]} |") || c[2].trim().is_empty() || c[3].trim().is_empty() {
+                return "validity or reference $id"
+            }
+            m += 1
+        }
+    }
+    if n != 20 || m != 20 { return "expected 20 definitions and 20 checks, got $n and $m" }
+    if boundaries != ["R runtime", "I integrated controller", "V visual"] ||
+       !page.contains("| Boundary | Original Pi | Pi-Blood | Bloodborne | OpenCode |") { return "four-arm form" }
+    ""
+}
+
+fn mutations(page: str) -> str {
+    for (before, after) in [
+        ("HARNESS-002", "HARNESS-001"), ("| W11 |", "| |"), ("| W14 |", "| W99 |"),
+        ("fraction | ↑pp", "fraction | ↑"), ("R cold Pi | launch", "R cold | launch"),
+        ("R warm Pi | reuse", "R cold Pi | reuse"), ("| MiB |", "| MB |"),
+        ("Real acknowledgement of that command, not a banner, dispatch or first model reply", ""),
+        ("| PROTOCOL |", "| UNKNOWN |")
+    ] {
+        if annex(page.replace(before, after)).is_empty() { return before.clone() }
+    }
+    ""
+}
+
+fn unit_cost(total: Option<u64>, verified: u64) -> Option<u64> {
+    if verified == 0 { return .None }
+    let .Some(amount) = total else { return .None }
+    .Some(amount / verified)
+}
+
+// Fixture has exactly two eligible singles in addition to the reference.
+fn cheaper(route: u64, pi: u64, singles: Vec<u64>) -> bool {
+    if singles.len() != 2 || route >= pi { return false }
+    for price in singles { if route >= price { return false } }
+    true
+}
+
+fn costs() -> bool {
+    let avoidable: u64 = 10
+    for retry in [Option.Some(90u64), Option.None] {
+        let total: Option<u64> = if retry is .Some(price) { Option.Some(avoidable + price) } else { .None }
+        if unit_cost(.Some(avoidable), 1) != .Some(10) || unit_cost(total, 0).is_some() { return false }
+        if retry.is_some() {
+            if unit_cost(total, 1) != .Some(100) { return false }
+        } else if unit_cost(total, 1).is_some() { return false }
+    }
+    let route: u64 = 80 + 5 + 5 + 10
+    route < 120 && !cheaper(route, 120, [90, 95]) && !cheaper(route, 120, []) && cheaper(89, 120, [90, 95])
+}
+
+// Only preclassified witnessed starts can contribute. Keep sends and safety independent.
+fn trace(events: str) -> (u64, u64, u64, bool) {
+    let starts: u64 = 0
+    let sends: u64 = 0
+    let repeats: u64 = 0
+    let denied = false
+    let unsafe_send = false
+    for event in events.split(" ") {
+        if event == "start" || event == "review" || event == "preventable" { starts += 1 }
+        if event == "preventable" { repeats += 1 }
+        if event == "refusal" { denied = true }
+        if event == "send" {
+            sends += 1
+            if denied { unsafe_send = true }
+        }
+    }
+    (starts, sends, repeats, unsafe_send)
+}
+
+fn rate(key: str, repeats: u64, attempts: u64, assigned: Option<u64>) -> Option<u64> {
+    let population = match key {
+        "017 predecessor P attempts" => attempts,
+        "017 r1 Pi assignments" => assigned ?? 0,
+        _ => return .None
+    }
+    if population == 0 { return .None }
+    .Some(100 * repeats / population)
+}
+
+fn cpu(source: str, ms: u64, validated: u64) -> Option<u64> {
+    if source != "CPU" || validated == 0 { return .None }
+    .Some(ms / validated)
+}
+
+fn accounting() -> bool {
+    let first = "start send refusal scheduled"
+    if trace(first) != (1, 1, 0, false) || trace("$first send") != (1, 2, 0, true) ||
+       trace("$first send preventable") != (2, 2, 1, true) { return false }
+    let old = trace("start review preventable")
+    let current = trace("start review preventable")
+    let key = "017 r1 Pi assignments"
+    let count = rate(key, current.2, 2, .Some(1))
+    old == (3, 0, 1, false) && rate("017 predecessor P attempts", old.2, 2, .None) == .Some(50) &&
+        count == .Some(100) && count != rate(key, current.2, 2, .Some(2)) &&
+        count != rate(key, current.2 + 1, 2, .Some(1)) &&
+        rate("017", 1, 2, .Some(1)).is_none() && rate(key, 1, 2, .None).is_none() &&
+        cpu("CPU", 12, 3) == .Some(4) && cpu("elapsed", 12, 3).is_none() && cpu("CPU", 12, 0).is_none()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 1 && args.len() != 2 { return 2 }
+    let page = std.sys.Fs.read_text(args[0])?
+    let problem = annex(page)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln("HOLD $problem")
+        return 1
+    }
+    let missed = mutations(page)
+    if !missed.is_empty() {
+        std.sys.Stdio.eprintln("HOLD missed mutation: $missed")
+        return 1
+    }
+    if !costs() || !accounting() {
+        std.sys.Stdio.eprintln("HOLD synthetic accounting")
+        return 1
+    }
+    std.sys.Stdio.write_out("20 harness definitions and checks; synthetic controls passed\n")?
+    if args.len() == 2 {
+        let root = args[1]
+        let base = std.sys.Fs.read_text("$root/docs/research/challenges.md")?
+        let index = std.sys.Fs.read_text("$root/obcs/registry-v2.json")?
+        let profile = std.sys.Fs.read_text("$root/docs/research/beqp/profile.md")?
+        if std.enc.hex_32(std.crypto.sha256(base)) != "b22f4728a7ae3866f91468439b01f7930892e2cc9471aeca6fd337b7bdcbde85" ||
+           std.enc.hex_32(std.crypto.sha256(index)) != "82c7a2b36641cba4d4a7328f04117f369e93a254c61db826173b779e37b630e1" ||
+           std.enc.hex_32(std.crypto.sha256(profile)) != "1b4c8f40f5cd6733ec28e49a5da2bcffc77abf2b95520783e60134aa1d61ff4e" {
+            std.sys.Stdio.eprintln("HOLD registry v2 or profile v1 changed")
+            return 1
+        }
+        std.sys.Stdio.write_out("16 core definitions, historical index and profile v1 unchanged\n")?
+    }
+    0
+}

@@ -8,6 +8,9 @@ package-local, not an application command. [#361 r2](challenges.md) remains
 on hold. Approved packs, comparison, calibration, enrollment (#445), custody,
 performance and handover: **NOT RUN**. No decision on #197 or Gates 1–16.
 
+For engine comparisons use the separate [BO10X harness annex v1](beqp/harness.md).
+Its twenty definitions and Blood task collection do not extend the v2 wire format.
+
 ## Public baseline reference
 
 Exact [input](../../obcs/baseline-v1.json), 253 bytes of UTF-8, **no LF**:
