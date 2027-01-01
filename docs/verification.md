@@ -92,9 +92,10 @@ gap in either terminal order. Operation labels cannot resolve the ambiguity;
 the journal retains both terminals and still counts the physical submission.
 Even if the engine starts turn 1 with ID 10 and then starts turn 2 with ID 11
 **after** the ID-less send and usable reply for turn 2, closing turn 2 first
-cannot resolve the overlap. Both orders still give `Partial`. With ID 11 on
-both the submission and reply, both matching terminals count in either order
-and this replay has no gap.
+cannot resolve the overlap. Both orders still give `Partial`. The same is
+true if the submission and reply carry ID 10, which collides with turn 1.
+With ID 11 on both the submission and reply, both matching terminals count
+in either order and this replay has no gap.
 
 Queued steering and follow-ups require matching dispositions before exit.
 Queue a follow-up on a distinct operation. For ID-less turns, wait for the

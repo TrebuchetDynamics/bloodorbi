@@ -346,12 +346,12 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
 }
 
 // Concurrent turns sharing a producer epoch require distinct native IDs.
-priv fn overlaps_request(c: Capture, p: Capture) -> bool {
-    p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id
+priv fn overlaps_request(a: Identifier, b: Identifier) -> bool {
+    a == .NoId || b == .NoId || a == b
 }
 
 priv fn indistinguishable(c: Capture, p: Capture) -> bool {
-    p.source == c.source && p.channel == c.channel && overlaps_request(c, p)
+    p.source == c.source && p.channel == c.channel && overlaps_request(c.request_id, p.request_id)
 }
 
 priv fn engine_turn(r: Recording, op: u64) -> bool {
@@ -360,25 +360,26 @@ priv fn engine_turn(r: Recording, op: u64) -> bool {
 
 priv fn ambiguous_turn(r: Recording, c: Capture, terminal: bool) -> bool {
     let closed = Set.new<u64>()
-    let idless_send = false
+    let send: Option<Identifier> = .None
     for e in r.events {
         if e.delivery != .Normalized { continue }
         if e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
-        if terminal && e.fact == .Submitted && e.capture.operation == c.operation && e.capture.request_id == .NoId {
-            idless_send = true
+        if terminal && e.fact == .Submitted && e.capture.operation == c.operation {
+            // One operation cannot identify two physical sends.
+            if send != .None { return true }
+            send = .Some(e.capture.request_id)
+            if e.capture.request_id != c.request_id && !engine_turn(r, c.operation) { return true }
         }
     }
     for e in r.events {
         if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .FollowUp(.Delivered) | .Submitted) { continue }
         let p = e.capture
-        if p.operation == c.operation {
-            if terminal && e.fact == .Submitted && p.request_id != c.request_id && !engine_turn(r, c.operation) { return true }
-            continue
-        }
-        if closed.contains(p.operation) { continue }
-        // Check both sides before either turn can close. A distinct engine
-        // ID cannot make this turn's ID-less broker send exclusive.
-        if idless_send || (terminal && e.fact == .Submitted && overlaps_request(c, p)) || indistinguishable(c, p) { return true }
+        if p.operation == c.operation || closed.contains(p.operation) { continue }
+        // Check both directions before either turn can close. The engine ID
+        // cannot replace a missing or competing ID on this turn's broker send.
+        if send is .Some(id) && overlaps_request(id, p.request_id) { return true }
+        if terminal && e.fact == .Submitted && overlaps_request(c.request_id, p.request_id) { return true }
+        if indistinguishable(c, p) { return true }
     }
     false
 }

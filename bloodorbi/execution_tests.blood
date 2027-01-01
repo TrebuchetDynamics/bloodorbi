@@ -727,9 +727,9 @@ test "execution: foreign and invalid terminal captures cannot establish causal l
     assert evidence_gap(r) == .Some(.Partial) && count_fact(r, .Terminal(.Complete)) == 0
 }
 
-test "execution: separate engine IDs cannot bind an overlapping ID-less broker send in either order" {
-    for broker in [Identifier.Id(11), .NoId] {
-        for first in [1u64, 2] {
+test "execution: separate engine IDs cannot bind an ambiguous broker send in either order" {
+    for broker in [Identifier.Id(11), .NoId, .Id(10)] {
+        for first in [2u64, 1] {
             let r = overlapping_turns(.Id(10), broker)
             emit(mut r, Capture { operation: 2, request_id: .Id(11), ..receipt(4, .Engine) }, "start")
             for op in [first, 3 - first] {
@@ -739,7 +739,7 @@ test "execution: separate engine IDs cannot bind an overlapping ID-less broker s
             emit(mut r, receipt(8, .Supervisor), "cleanup")
             assert count_fact(r, .Submitted) == 1 && count_fact(r, .Started) == 2
             assert r.events[2].delivery == .Normalized
-            if broker == .NoId {
+            if broker != .Id(11) {
                 assert evidence_gap(r) == .Some(.Partial)
                 assert count_fact(r, .Terminal(.Complete)) == 0
             } else {
