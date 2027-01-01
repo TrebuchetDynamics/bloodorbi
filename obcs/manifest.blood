@@ -172,6 +172,7 @@ priv fn sealed_trial(key: TrialKey, seal: CampaignSeal) -> TrialKey fails { Inva
 @std.Json(deny_unknown_fields: true)
 priv struct TrialReceipt { manifest: str, assignment: str, run: str, attempt: str, finding: str, evidence: str }
 
+@derive(Copy)
 priv enum TrialUse { Standalone, Formal }
 
 priv fn bind_trial(scope: TrialUse, key: TrialKey, run: str, attempt: str, raw: [u8]) -> TrialReceipt fails { Invalid } {
