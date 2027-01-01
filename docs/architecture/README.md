@@ -95,8 +95,8 @@ records synthetic teardown; [fixtures_tests.blood](../../obcs/fixtures_tests.blo
 checks custody, refusals and the independent mock census. [traces.blood](../../obcs/traces.blood)
 compares [scoped causal observations](../obcs/results.md#compare-synthetic-traces);
 [traces_tests.blood](../../obcs/traces_tests.blood) replays synthetic arms only.
-[controls_tests.blood](../../obcs/controls_tests.blood) checks both interfaces
-against [independent synthetic expectations](../obcs/results.md#calibrate-the-observer).
+`controls_tests.blood` checks both interfaces against independent synthetic
+expectations without running either program.
 [manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
 uses synthetic custody only. [measurement.blood](../../obcs/measurement.blood)
