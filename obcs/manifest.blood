@@ -58,10 +58,15 @@ priv fn valid_fact(name: str, s: str) -> bool {
 priv fn normalize_plan(p: ArmPlan) -> ArmPlan fails { Invalid } {
     if p.schema != "beqp-arm-v1" { fail problem("schema") }
     let names = ARM_FIELDS.split(" ")
-    if p.fields.len() != names.len() { fail problem("fields") }
+    let values = Map.new<str, str>()
+    for f in p.fields {
+        if !names.contains(f.name) { fail problem("unknown field") }
+        if values.contains(f.name) { fail problem("duplicate: ${f.name}") }
+        values.insert(f.name.clone(), f.value.clone())
+    }
     let fields = Vec.new<Fact>()
     for name in names {
-        let value = fact(p, name)
+        let .Some(value) = values.lookup(name) else { fail problem("missing: $name") }
         if !valid_fact(name, value) { fail problem(name) }
         fields.push(Fact { name: name.clone(), value })
     }
@@ -123,7 +128,19 @@ priv struct CampaignSeal { resolved: str, campaign: str, witness: str }
 
 priv struct TrialKey { manifest: str, assignment: str, campaign: str, engine: str, sealed: bool }
 
-priv fn synthetic_trial(raw: [u8], staged: [u8], executable: [u8], g: TrialGrant) -> TrialKey fails { Invalid } {
+// The retained reviewer decision and staging record come from outside
+// the arm. Reconstructing its digest from the arm alone proves no approval.
+priv fn synthetic_intake(p: ArmPlan, receipt: Intake, bundle: [u8]) -> str fails { Invalid } {
+    let plan = normalize_plan(p)?
+    if receipt.planned != sha(std.json.encode(plan)) { fail problem("planned") }
+    if receipt.reviewer != fact(plan, "reviewer") { fail problem("reviewer") }
+    if receipt.stager != "existing-orbi" { fail problem("stager") }
+    if receipt.dependencies != fact(plan, "dependencies") { fail problem("dependencies") }
+    check_bundle(plan, bundle)?
+    sha(std.json.encode(receipt))
+}
+
+priv fn synthetic_trial(raw: [u8], receipt: Intake, staged: [u8], executable: [u8], g: TrialGrant) -> TrialKey fails { Invalid } {
     let a = read_arm(raw)?
     let p = a.plan
     if a.binary == PENDING { fail problem("binary") }
@@ -139,7 +156,7 @@ priv fn synthetic_trial(raw: [u8], staged: [u8], executable: [u8], g: TrialGrant
         if !old.sealed || previous != old.manifest { fail problem("previous") }
         if campaign == old.campaign { fail problem("campaign") }
     } else if previous != "inapplicable:initial" { fail problem("previous") }
-    check_bundle(p, staged)?
+    if synthetic_intake(p, receipt, staged)? != a.intake { fail problem("intake") }
     if executable.len == 0 || executable.len > LIMIT || sha(executable) != a.binary { fail problem("binary") }
     TrialKey { manifest: g.resolved.clone(), assignment: fact(p, "assignment"), campaign, engine, sealed: false }
 }
@@ -155,7 +172,10 @@ priv fn sealed_trial(key: TrialKey, seal: CampaignSeal) -> TrialKey fails { Inva
 @std.Json(deny_unknown_fields: true)
 priv struct TrialReceipt { manifest: str, assignment: str, run: str, attempt: str, finding: str, evidence: str }
 
-priv fn bind_trial(key: TrialKey, run: str, attempt: str, raw: [u8]) -> TrialReceipt fails { Invalid } {
+priv enum TrialUse { Standalone, Formal }
+
+priv fn bind_trial(scope: TrialUse, key: TrialKey, run: str, attempt: str, raw: [u8]) -> TrialReceipt fails { Invalid } {
+    if scope is .Formal && !key.sealed { fail problem("seal") }
     if raw.len > LIMIT { fail problem("size") }
     let .Ok(r) = try std.json.decode_bytes<TrialReceipt>(raw) else { fail problem("receipt") }
     if !std.bytes.eq(raw, std.json.encode(r)) { fail problem("noncanonical") }

@@ -68,12 +68,16 @@ encoding. IDs remain strings. Use public tokens (1–64 ASCII letters, digits,
   this snapshot has a replay pin but no resolved identity. `binary` is the
   executable SHA-256. `intake` is SHA-256 of canonical
   `{planned,reviewer,dependencies,stager}` in that order. Hashes bind records,
-  not authority. Only the [synthetic evaluator tests](../../obcs/manifest_tests.blood)
-  supply separate `TrialGrant` inputs for exact resolved bytes, profile and
-  grant ID. Live use remains blocked.
+  not authority. Replay checks consistency only. The [synthetic evaluator
+  tests](../../obcs/manifest_tests.blood) separately supply a retained `Intake`
+  from the independent review and predecessor, check it against the plan and
+  bundle, and require a `TrialGrant` for exact resolved bytes, profile and
+  grant ID. A fresh grant cannot substitute for a missing or stale intake.
+  Live use remains blocked.
 - **Sealed** = SHA-256 of the separate independent witness record
   `{resolved,campaign,witness}`. For formal comparison require that sealed
-  key, not the resolved key of a standalone trial. A real seal also needs
+  key: the evaluator selects `Formal` when binding receipts and rejects even
+  a matching standalone receipt without a seal. A real seal also needs
   #9's protected channel and independent authority; neither exists here.
   Initial `previous` is `inapplicable:initial`. For approved corrections retain
   the old sealed key and results, pin it as `previous`, use a different campaign

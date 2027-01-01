@@ -110,8 +110,13 @@ pin=69c5d71ddd43c9a4ddd6823b1f8163f58e58b7142116f1bcdf5bec40e6d7a54d
 arm=$(sed -n '/^{"plan":{"schema":"beqp-arm-v1"/p' "$root/docs/obcs/manifest.md")
 printf '%s' "$arm" >frozen-v1.json
 cp frozen-v1.json observed-v1.json
+# Check the fixture reviewer's frozen arm and public bundle before staging.
+reviewed=6e4f6f0233ad43ec416c7de9b566a36c2a7e815cae5546bb24015fcbeffca774
+printf '%s' 'approved inert dependencies' >public.txt
+test "$(sha frozen-v1.json)" = "$pin"
+test "$(sha public.txt)" = "$reviewed"
 mkdir store-v1
-printf '%s' 'approved inert dependencies' >store-v1/public.bin
+cp public.txt store-v1/public.bin
 chmod 400 store-v1/public.bin
 chmod 500 store-v1
 trap 'chmod 700 store-v1; rm -rf "$trial"' EXIT
