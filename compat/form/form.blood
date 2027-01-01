@@ -1,0 +1,95 @@
+namespace bloodorbi.form
+
+@derive(Copy, Eq) pub enum Variant { Bad, Good }
+
+struct Form {
+    variant: Variant
+    binding: str
+    handlers: u64 = 0
+    field: str = ""
+    store: Vec<u64> = []
+    error: str = ""
+}
+
+fn Form.new(variant: Variant, binding: str) -> Form {
+    Form { variant, binding: binding.clone() }
+}
+
+fn Form.start(f: Form) -> str {
+    let version = if f.variant == .Bad { "bad-v1" } else { "good-v1" }
+    "$version ${f.binding}\n${f.snapshot()}"
+}
+
+fn Form.snapshot(f: Form) -> str {
+    "${f.handlers} ${std.json.encode(f.field)} ${std.json.encode(f.store)} ${std.json.encode(f.error)}\n"
+}
+
+priv fn quantity(field: str) -> Option<u64> {
+    if field.is_empty() { return .None }
+    let n = 0u64
+    for i in 0..field.len() {
+        let digit = field.byte(i)
+        if digit < 48 || digit > 57 { return .None }
+        n = n * 10 + (digit - 48).to_u64()
+        if n > 999 { return .None }
+    }
+    .Some(n)
+}
+
+// One entry per activation. The synthetic store is the append log itself.
+fn Form.save(mut f: Form, field: str) {
+    f.handlers += 1
+    f.field = field.clone()
+    if quantity(field) is .Some(n) {
+        // The sole seeded defect: the bad lower bound admits zero.
+        if n != 0 || f.variant == .Bad {
+            f.store.push(n)
+            f.error = ""
+            return
+        }
+    }
+    f.error = "Enter a whole number from 1 to 999"
+}
+
+fn binding(marker: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(marker))
+}
+
+pub fn run(variant: Variant) -> u8 needs { std.sys.Env, std.sys.Stdio, Gtk } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--replay" {
+        let input = std.sys.Stdio.read_all_bytes(264)?.to_str()?
+        let fields = input.lines()
+        // Refuse the entire batch before emitting a possibly valid prefix.
+        if !input.ends_with("\n") || fields.len() > 8 { return 2 }
+        for field in fields {
+            if field.len() > 32 { return 2 }
+        }
+        let form = Form.new(variant, "replay")
+        std.sys.Stdio.write_out(form.start())?
+        for field in fields {
+            form.save(field)
+            std.sys.Stdio.write_out(form.snapshot())?
+        }
+        return 0
+    }
+    if args.len() == 1 && args[0] == "--form" && std.sys.Env.var("GDK_BACKEND") == .Some("wayland") &&
+        !std.sys.Stdio.is_tty(0) && !std.sys.Stdio.is_tty(1) {
+        let marker = std.sys.Stdio.read_all_bytes(16)?.to_str()?
+        if marker.len() == 16 && std.enc.is_lower_hex(marker) {
+            return display(variant, marker)?
+        }
+    }
+    std.sys.Stdio.eprintln("Expected --replay or a provisioned private Wayland trial")
+    2
+}
+
+namespace bloodorbi.form.bad
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { bloodorbi.form.Gtk } { bloodorbi.form.run(.Bad)? }
+}
+
+namespace bloodorbi.form.good
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { bloodorbi.form.Gtk } { bloodorbi.form.run(.Good)? }
+}

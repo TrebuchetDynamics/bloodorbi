@@ -1,0 +1,41 @@
+#!/bin/sh
+# Only the tracked head crosses the container boundary, never .git or host caches.
+set -eu
+image=docker.io/library/archlinux@sha256:5156130a76cb30d6ac51cf4eddc9973337d5f8cf07eb40cea830850fac016f69
+head=$(git rev-parse HEAD)
+echo "Arch verification: $head $image"
+mkdir -p .orbi
+archive=$(mktemp .orbi/arch.XXXXXX)
+trap 'rm -f "$archive"' EXIT
+git archive --output="$archive" "$head"
+
+# Expand variables in the container only. Provision before reading project files.
+# shellcheck disable=SC2016
+timeout 840 docker run --rm --init -i --platform linux/amd64 "$image" sh -ec '
+    echo "Server = https://archive.archlinux.org/repos/2026/12/27/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist
+    timeout 600 pacman -Syu --needed --noconfirm binutils clang lld file diffutils strace git sqlite </dev/null
+    exec setpriv --reuid=1000 --regid=1000 --clear-groups --bounding-set=-all --no-new-privs sh -ec "$1"
+' sh '
+    cat /etc/os-release
+    grep -Fxq ID=arch /etc/os-release
+    id
+    clang --version
+    test "$(id -u)" -ne 0
+    HOME=$(mktemp -d)
+    export HOME
+    cd "$HOME"
+    tar -xf -
+    sh -n scripts/bootstrap
+    sh -n scripts/blood
+    sh -n scripts/verify
+    sh -n scripts/verify-obcs
+    timeout 240 scripts/bootstrap
+    timeout 15 scripts/blood --version
+    timeout 15 scripts/blood --help
+    timeout 15 scripts/blood --help-all
+    timeout 180 scripts/smoke
+    timeout 300 scripts/verify
+    timeout 300 sh scripts/verify-obcs
+    pacman -Q sqlite
+    timeout 240 sh compat/storage.sh
+' <"$archive"

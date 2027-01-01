@@ -196,9 +196,14 @@ priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mu
 }
 
 priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
+    conclude_with(l, end, [], [], .None)
+}
+
+priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected: Vec<u64>,
+    covered: Option<Set<str>>) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
-    let causes = Vec.new<str>()
+    let causes = violations.clone()
     let complete = true
     let result = match end.state {
         "missing-tool" | "refused" => "BLOCKED",
@@ -219,33 +224,50 @@ priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
         faults.push("evidence for unstarted case")
     }
     let traces = Set.new<str>()
+    let missing_traces = Set.new<str>()
     let checked = Set.new<str>()
     let modes = Set.new<str>()
-    for m in end.modes {
+    for i in 0..end.modes.len() {
+        let m = end.modes[i].clone()
         if m.scope != l.scope || m.binding != l.binding {
             faults.push("mode completion identity mismatch")
             continue
         }
-        if !modes.insert(m.mode.clone()) { faults.push("duplicate mode completion") }
+        if !modes.insert(m.mode.clone()) {
+            faults.push("duplicate mode completion")
+            complete = false
+        }
         let found = false
         for mode in l.scenario.modes {
             if mode.id != m.mode { continue }
             found = true
             let before = faults.len()
             inspect_run(m, mode, l.scenario.timeout_ns, mut faults, mut causes)
-            if m.trace { let _ = traces.insert(m.mode.clone()) }
-            if !m.trace || faults.len() != before { complete = false }
+            // Retain the original completion, but a rejected capture cannot
+            // establish coverage or prove absence for this mode.
+            if m.trace && !rejected.contains(i) { let _ = traces.insert(m.mode.clone()) }
+            else {
+                complete = false
+                if covered.is_none() { let _ = missing_traces.insert(m.mode.clone()) }
+            }
+            if faults.len() != before { complete = false }
         }
         if !found { faults.push("unexpected mode completion") }
     }
+    // Without capture bindings, every matching completion must attest a trace.
+    for mode in missing_traces.items_view() { let _ = traces.remove(mode) }
     let p = l.profile.clone()
     let expected = false
     for o in l.observations {
         let key = "${o.mode}/${o.assertion}"
-        let _ = checked.insert(key.clone())
-        // Absence is only demonstrable on a complete trace. A witnessed
-        // violation stands even if cleanup, a different check or the tool failed.
-        if o.actual == "absent" && !traces.contains(o.mode) { continue }
+        // With physical captures, only the originating tape can establish
+        // coverage. Positive violations still stand without that tape.
+        let supported = match covered {
+            .Some(slots) => slots.contains(o.sequence),
+            .None => traces.contains(o.mode)
+        }
+        if supported { let _ = checked.insert(key.clone()) }
+        else if o.actual == "absent" { continue }
         if assertion_at(l.scenario, o.mode, o.assertion) is .Some(a) && violates(a, o.actual) {
             causes.push("$key: ${o.actual}")
             if o.mode == p.defect_mode && o.assertion == p.defect_assertion && o.actual == p.defect_outcome {

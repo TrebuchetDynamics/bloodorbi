@@ -1,0 +1,120 @@
+namespace bloodorbi
+
+// Offline counterexamples only. A schedule is arithmetic, never a launch grant.
+struct Bounds {
+    memory: Option<u64>, tasks: Option<u64>, cpu: Option<u64>, disk: Option<u64>,
+    stdout: Option<u64>, stderr: Option<u64>, total: Option<u64>,
+    work: Option<u64>, reserve: Option<u64>, expiry: Option<u64>, outer: Option<u64>
+}
+
+@derive(Copy)
+struct Window { work_end: u64, inner_end: u64 }
+
+priv fn schedule(b: Bounds, clock: Option<(u64, u64)>, guard: bool, setup: bool) -> Option<Window> {
+    if !guard || !setup { return .None }
+    let .Some((start, ready)) = clock else { return .None }
+    for bound in [b.memory, b.tasks, b.cpu, b.disk, b.stdout, b.stderr, b.total] {
+        if (bound ?? 0) == 0 { return .None }
+    }
+    // All offsets from start, except reserve, which follows work. Check before adding.
+    let work = b.work ?? 0
+    let reserve = b.reserve ?? 0
+    let expiry = b.expiry ?? 0
+    let outer = b.outer ?? 0
+    if work == 0 || reserve == 0 || work >= expiry || reserve >= expiry - work ||
+        expiry >= outer || outer > std.u64.MAX - start { return .None }
+    let end = start + work
+    if ready < start || ready >= end { return .None }
+    .Some(Window { work_end: end, inner_end: end + reserve })
+}
+
+// Debit both reads and library-held bytes before accepting a simultaneous sample.
+@derive(Copy)
+struct Stream { read: u64, buffered: u64 }
+
+priv fn fits(b: Bounds, out: Stream, err: Stream) -> bool {
+    let left = b.total ?? 0
+    for pair in [(out, b.stdout), (err, b.stderr)] {
+        let cap = std.num.min(left, pair.1 ?? 0)
+        if pair.0.read > cap || pair.0.buffered > cap - pair.0.read { return false }
+        left -= pair.0.read + pair.0.buffered
+    }
+    true
+}
+
+@derive(Copy)
+struct Witness {
+    at: Option<u64>, control: bool, membership: bool,
+    empty_and_reaped: bool, sibling_alive: bool, rescue: bool
+}
+
+priv fn teardown(w: Window, last: u64, sample: Witness) -> str {
+    let .Some(now) = sample.at else { return "quarantine" }
+    if !sample.control || !sample.membership || sample.rescue || !sample.sibling_alive ||
+        now < last || now >= w.inner_end { return "quarantine" }
+    if !sample.empty_and_reaped { return "pending" }
+    "witnessed"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // Invented byte, task, CPU (microseconds per 100000 us) and ns inputs, not defaults.
+    let b = Bounds {
+        memory: .Some(1048576), tasks: .Some(4), cpu: .Some(10000), disk: .Some(4096),
+        stdout: .Some(8), stderr: .Some(8), total: .Some(12),
+        work: .Some(20), reserve: .Some(10), expiry: .Some(40), outer: .Some(50)
+    }
+    let clock: Option<(u64, u64)> = .Some((100, 105))
+    assert schedule(b, clock, false, true) is .None
+    assert schedule(b, clock, true, false) is .None
+    assert schedule(b, .None, true, true) is .None
+    assert schedule(b, .Some((100, 99)), true, true) is .None
+    assert schedule(b, .Some((100, 120)), true, true) is .None
+    let late = std.u64.MAX - 49
+    assert schedule(b, .Some((late, late)), true, true) is .None
+    let missing: Option<u64> = .None
+    for bad in [missing, .Some(0)] {
+        for invalid in [Bounds { memory: bad, ..b }, Bounds { tasks: bad, ..b },
+            Bounds { cpu: bad, ..b }, Bounds { disk: bad, ..b }, Bounds { stdout: bad, ..b },
+            Bounds { stderr: bad, ..b }, Bounds { total: bad, ..b }, Bounds { work: bad, ..b },
+            Bounds { reserve: bad, ..b }, Bounds { expiry: bad, ..b }, Bounds { outer: bad, ..b }] {
+            assert schedule(invalid, clock, true, true) is .None
+        }
+    }
+    for invalid in [Bounds { work: .Some(std.u64.MAX), ..b }, Bounds { reserve: .Some(std.u64.MAX), ..b },
+        Bounds { expiry: .Some(30), ..b }, Bounds { outer: .Some(40), ..b }] {
+        assert schedule(invalid, clock, true, true) is .None
+    }
+    let .Some(w) = schedule(b, clock, true, true) else {
+        std.sys.Stdio.eprintln("Missing control window")
+        return 1
+    }
+    assert w.work_end == 120 && w.inner_end == 130
+    std.sys.Stdio.write_out("Checked guard, setup, clock, 11 missing and zero limits, overflow and strict ordering\n")?
+
+    let half = Stream { read: 4, buffered: 2 }
+    let full = Stream { read: 4, buffered: 4 }
+    let over = Stream { read: 4, buffered: 5 }
+    let small = Stream { read: 1, buffered: 0 }
+    assert fits(b, half, half)
+    assert fits(b, full, small)
+    assert !fits(b, full, full)
+    assert !fits(b, over, small) && !fits(b, small, over)
+    assert !fits(b, Stream { read: std.u64.MAX, buffered: 1 }, small)
+    std.sys.Stdio.write_out("Checked simultaneous stream and aggregate pressure including buffers\n")?
+
+    let clean = Witness {
+        at: .Some(129), control: true, membership: true,
+        empty_and_reaped: true, sibling_alive: true, rescue: false
+    }
+    assert teardown(w, 120, clean) == "witnessed"
+    assert teardown(w, 120, Witness { empty_and_reaped: false, ..clean }) == "pending"
+    for bad in [Witness { at: .None, ..clean }, Witness { at: .Some(119), ..clean },
+        Witness { at: .Some(130), ..clean }, Witness { at: .Some(140), ..clean },
+        Witness { control: false, ..clean }, Witness { rescue: true, ..clean },
+        Witness { membership: false, ..clean }, Witness { sibling_alive: false, ..clean }] {
+        assert teardown(w, 120, bad) == "quarantine"
+    }
+    assert teardown(w, 129, Witness { at: .Some(130), empty_and_reaped: false, ..clean }) == "quarantine"
+    std.sys.Stdio.write_out("Checked regression, fixed cutoff, supervisor loss and rescue: quarantine; synthetic only\n")?
+    0
+}

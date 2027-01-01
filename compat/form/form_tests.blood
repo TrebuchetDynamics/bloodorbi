@@ -1,0 +1,144 @@
+namespace bloodorbi.form
+
+priv fn transcript(variant: Variant) -> str {
+    let form = Form.new(variant, "replay")
+    let trace = form.start()
+    for field in ["abc", "0", "1000", "5", "1", "999"] {
+        form.save(field)
+        trace.push(form.snapshot())
+    }
+    trace
+}
+
+test "quantity: only bad stores zero, corrected replay requires all six observations" {
+    let bad = transcript(.Bad)
+    let good = transcript(.Good)
+    assert bloodorbi.form.oracle.matches(.Bad, bad)
+    assert bloodorbi.form.oracle.matches(.Good, good)
+    assert !bloodorbi.form.oracle.matches(.Good, bad)
+    assert !bloodorbi.form.oracle.matches(.Bad, good)
+    assert !bloodorbi.form.oracle.matches(.Good, bad.replace("bad-v1", "good-v1"))
+}
+
+test "quantity: dispatch, unknown prior, duplicate, missing write, count, field, gaps and swaps fail" {
+    let good = transcript(.Good)
+    let lines = good.lines()
+    for changed in ["", "dispatched=true\n", good.replace(lines[1], "unknown"),
+        good.replace(lines[2], "${lines[2]}\n${lines[2]}"), good.replace("[5]", "[]"),
+        good.replace("4 \"5\"", "5 \"5\""), good.replace("\"abc\"", "\"xyz\""),
+        good.replace("${lines[3]}\n", ""), good.replace("${lines[2]}\n${lines[3]}", "${lines[3]}\n${lines[2]}")] {
+        assert !bloodorbi.form.oracle.matches(.Good, changed)
+    }
+}
+
+test "quantity: all valid quantities save once; invalid keeps the prior store; restart clears it" {
+    for n in 1..=999 {
+        let form = Form.new(.Good, "replay")
+        form.save("$n")
+        assert form.store == [n]
+        assert form.handlers == 1 && form.error == ""
+    }
+    for field in ["", "-1", "+1", " 1", "1.0", "1e2", "0", "000", "1000", "18446744073709551616", "５"] {
+        let form = Form.new(.Good, "replay")
+        form.save("5")
+        form.save(field)
+        assert form.error == "Enter a whole number from 1 to 999"
+        assert form.handlers == 2 && form.store == [5u64]
+    }
+    assert Form.new(.Good, "replay").start() == "good-v1 replay\n0 \"\" [] \"\"\n"
+}
+
+test "quantity: replay uses handler readback, refuses unbounded input and never defaults to a window" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert bloodorbi.form.good.main()? == 2
+        std.sys.Env.Test.push_arg("--replay")
+        std.sys.Stdio.Capture.feed_text("abc\n0\n1000\n5\n1\n999\n")
+        assert bloodorbi.form.good.main()? == 0
+        assert bloodorbi.form.oracle.matches(.Good, std.sys.Stdio.Capture.stdout_text()?)
+    }
+    for input in ["", "5", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "5\n123456789012345678901234567890123\n"] {
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.Test.push_arg("--replay")
+            std.sys.Stdio.Capture.feed_text(input)
+            assert bloodorbi.form.bad.main()? == 2
+            assert std.sys.Stdio.Capture.stdout_text()? == ""
+        }
+    }
+}
+
+test "quantity: a second handler on a single Save fails even with just one snapshot" {
+    let form = Form.new(.Good, "replay")
+    let trace = form.start()
+    for field in ["abc", "0", "1000", "5", "1", "999"] {
+        form.save(field)
+        if field == "5" { form.save(field) }
+        trace.push(form.snapshot())
+    }
+    assert form.handlers == 7 && form.store == [5u64, 5, 1, 999]
+    assert !bloodorbi.form.oracle.matches(.Good, trace)
+}
+
+priv fn four_saves(variant: Variant, channel: str) -> str {
+    let form = Form.new(variant, channel)
+    let trace = form.start()
+    for field in ["abc", "0", "1000", "5"] {
+        form.save(field)
+        trace.push(form.snapshot())
+    }
+    trace
+}
+
+test "quantity: sealed trials stop at 5 and distinguish the seeded zero write" {
+    provide { std.sys.Random.Fixed } {
+        let good = bloodorbi.form.oracle.issue(.Good)?
+        let bad = bloodorbi.form.oracle.issue(.Bad)?
+        let corrected = four_saves(.Good, binding(good.0))
+        let seeded = four_saves(.Bad, binding(bad.0))
+        assert corrected.ends_with("4 \"5\" [5] \"\"\n")
+        assert seeded.ends_with("4 \"5\" [0,5] \"\"\n")
+        assert good.1.accepts(good.0, corrected)
+        assert bad.1.accepts(bad.0, seeded)
+        assert !bad.1.accepts(bad.0, transcript(.Bad).replace("replay", binding(bad.0)))
+        assert !bad.1.accepts(bad.0, four_saves(.Bad, "replay"))
+        assert !good.1.accepts(good.0, four_saves(.Bad, binding(good.0)).replace("bad-v1", "good-v1"))
+        assert !bad.1.accepts(bad.0, four_saves(.Good, binding(bad.0)).replace("good-v1", "bad-v1"))
+    }
+}
+
+test "quantity: a sealed trial needs its marker and exactly four observations, never replay" {
+    provide { std.sys.Random.Fixed } {
+        let trial = bloodorbi.form.oracle.issue(.Good)?
+        let marker = trial.0
+        let seal = trial.1
+        let trace = four_saves(.Good, binding(marker))
+        assert !trace.contains(marker)
+        assert !seal.accepts("", trace)
+        assert !seal.accepts("fixed screenshot", trace)
+        assert !seal.accepts(marker, "")
+        assert !seal.accepts(marker, trace.replace("4 \"5\" [5] \"\"\n", ""))
+        assert !seal.accepts(marker, transcript(.Good).replace("replay", binding(marker)))
+        assert !seal.accepts(marker, four_saves(.Good, binding("0123456789abcdef")))
+        assert !seal.accepts(marker, transcript(.Good))
+        let truncated = four_saves(.Good, "replay")
+        assert !seal.accepts(marker, truncated)
+        assert !bloodorbi.form.oracle.matches(.Good, truncated)
+        assert !bloodorbi.form.oracle.matches(.Bad, four_saves(.Bad, "replay"))
+        assert !bloodorbi.form.oracle.matches(.Good, trace)
+    }
+}
+
+test "quantity: private trial channel binds reading and store to one issued challenge" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        std.sys.Env.Test.push_arg("good")
+        std.sys.Env.Test.push_arg("--trial")
+        let marker = std.enc.hex_str(std.sys.Random.bytes(8)?)
+        let trace = four_saves(.Good, binding(marker))
+        std.sys.Stdio.Capture.feed_text("$marker\n$trace")
+        assert bloodorbi.form.oracle.main()? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == marker
+        std.sys.Stdio.Capture.feed_text("0123456789abcdef\n$trace")
+        assert bloodorbi.form.oracle.main()? == 1
+        std.sys.Stdio.Capture.set_tty(true)
+        assert bloodorbi.form.oracle.main()? == 2
+    }
+}

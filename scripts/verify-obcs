@@ -104,3 +104,41 @@ rm alias
 pin=$(sha empty.json)
 list_refused digest
 echo 'OBCS inventory smoke passed'
+
+# Process boundary only: synthetic reviewer pin and inert read-only intake.
+pin=69c5d71ddd43c9a4ddd6823b1f8163f58e58b7142116f1bcdf5bec40e6d7a54d
+arm=$(sed -n '/^{"plan":{"schema":"beqp-arm-v1"/p' "$root/docs/obcs/manifest.md")
+printf '%s' "$arm" >frozen-v1.json
+cp frozen-v1.json observed-v1.json
+# Check the fixture reviewer's frozen arm and public bundle before staging.
+reviewed=6e4f6f0233ad43ec416c7de9b566a36c2a7e815cae5546bb24015fcbeffca774
+printf '%s' 'approved inert dependencies' >public.txt
+test "$(sha frozen-v1.json)" = "$pin"
+test "$(sha public.txt)" = "$reviewed"
+mkdir store-v1
+cp public.txt store-v1/public.bin
+chmod 400 store-v1/public.bin
+chmod 500 store-v1
+trap 'chmod 700 store-v1; rm -rf "$trial"' EXIT
+LC_ALL=C timeout 5 "$reader" replay "$pin" >out
+LC_ALL=C.UTF-8 timeout 5 "$reader" replay "$pin" >again
+cmp out again
+grep -Fx "unchanged planned=36fc6a9fc56300ad5f526b0641ae58659e4e8dbc3eece5bf23c4b47d0b6dbcb6 resolved=$pin; no trial authority" out
+replay_refused() {
+    status=0
+    timeout 5 "$reader" replay "$pin" >out 2>err || status=$?
+    test "$status" = 2 && test ! -s out || exit 1
+    printf 'Rejected BEQP case=unknown field=%s\n' "$1" >expected
+    cmp expected err
+}
+sed 's|example/|other/|;s/x86_64/aarch64/' frozen-v1.json >observed-v1.json
+replay_refused 'changed: architecture upstream'
+sed 's|fixture-reviewer|synthetic-secret:/private/provider|' frozen-v1.json >observed-v1.json
+replay_refused reviewer
+cp frozen-v1.json observed-v1.json
+chmod 600 store-v1/public.bin
+replay_refused store
+printf 'changed' >store-v1/public.bin
+chmod 400 store-v1/public.bin
+replay_refused dependencies
+echo 'BEQP replay smoke passed'

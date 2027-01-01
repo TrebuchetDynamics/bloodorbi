@@ -17,9 +17,42 @@ priv struct Planning { category: str, title: str, priority: str }
 
 priv fn plan(id: str, p: Planning) -> Row {
     let owner = match id {
+        "A1" | "A3" | "A4" => "#46",
         "A2" => "#35",
+        "B1" | "B2" => "#47",
+        "B3" | "B4" => "#48",
+        "C1" | "C2" => "#49",
+        "C3" | "C4" | "C5" => "#50",
+        "D1" | "D3" => "#51",
+        "D2" => "#52",
+        "E1" | "E2" | "E4" => "#53",
+        "E3" => "#54",
+        "F1" | "F2" => "#55",
+        "F3" => "#56",
         "G1" | "G2" | "G6" => "#57",
+        "G3" | "G4" => "#58",
+        "G5" | "M4" => "#59",
+        "H1" | "H2" | "H4" => "#60",
+        "H3" => "#61",
+        "I1" | "I2" => "#62",
+        "I3" | "I4" => "#63",
+        "J1" => "#64",
+        "J2" | "J4" => "#65",
+        "J3" | "J5" => "#66",
+        "K1" | "K2" => "#67",
+        "K3" => "#68",
+        "L1" | "L2" => "#69",
+        "L3" | "L4" => "#70",
+        "L5" | "L6" => "#71",
+        "M1" | "M2" => "#72",
+        "M3" => "#73",
+        "N1" | "N2" | "N5" => "#74",
+        "N3" | "N4" => "#75",
+        "O1" | "O2" => "#76",
+        "O3" => "#77",
         "P2" | "O4" => "#32",
+        "P1" => "#78",
+        "P3" | "P4" | "P5" => "#79",
         _ => "unknown"
     }
     let intent = match id {
@@ -123,10 +156,15 @@ priv struct Trace { case_id: str, trace: str }
 
 priv fn problem(field: str) -> Invalid { Invalid { id: "unknown", field: field.clone() } }
 
-priv fn pinned(path: str, sha: str, bound: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Invalid } {
+priv fn single_leaf(path: str, bound: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Invalid } {
     let .Ok(st) = try std.sys.Fs.lstat(path) else { fail problem("missing") }
     if st.nlink != 1 { fail problem("links") }
     let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, bound) else { fail problem("file") }
+    raw
+}
+
+priv fn pinned(path: str, sha: str, bound: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Invalid } {
+    let raw = single_leaf(path, bound)?
     if std.enc.hex_str(std.crypto.sha256(raw)) != sha { fail problem("digest") }
     raw
 }

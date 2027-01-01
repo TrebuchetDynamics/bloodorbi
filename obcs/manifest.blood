@@ -1,0 +1,225 @@
+namespace bloodorbi.obcs
+
+// Closed vocabulary. Only these names (never input text) may reach diagnostics.
+priv const ARM_FIELDS: str = "adapter architecture artifact assessment assignment baseline benchmark bo10x build_ns cache cache_policy campaign campaign_limits channel commit compiler configuration dependencies design engine evaluator fixture grant hardware helpers history host_limits install instructions isolation mode model model_settings obcs options os package patch plugin policy previous price_book profile provider reviewer runtime series source tag task_bank task_compiler tools upstream workload"
+priv const HISTORY: str = "fcf8342d0cdba1cfdc9501b1abc8c0456e0f2aded7e219a9eef1981b5e414ffe"
+priv const PROFILE_V1: str = "1b4c8f40f5cd6733ec28e49a5da2bcffc77abf2b95520783e60134aa1d61ff4e"
+priv const PENDING: str = "unavailable:pending-install"
+priv const NO_GRANT: str = "unavailable:not-granted"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Fact { name: str, value: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ArmPlan { schema: str, fields: Vec<Fact> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Arm { plan: ArmPlan, binary: str, intake: str }
+
+priv fn sha(raw: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(raw)) }
+
+priv fn hex_pin(s: str, width: u64) -> bool {
+    if s.len() != width { return false }
+    for i in 0..width {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn valid_fact(name: str, s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    match name {
+        "architecture" | "assignment" | "campaign" | "channel" | "engine" | "install" => token(s),
+        "reviewer" => token(s) && s != "existing-orbi",
+        "grant" => token(s) || s == NO_GRANT,
+        "mode" => s == "offline" || s == "live",
+        "series" => s == "upstream-pi" || s == "pi-bolt" || s == "deployed-harness" || s == "workstation" || s == "challenger",
+        "cache" => s == "cold" || s == "warm",
+        "upstream" => {
+            let parts = s.split("/")
+            parts.len() == 2 && token(parts[0]) && token(parts[1].replace(".", "-"))
+        },
+        "tag" => s == "inapplicable:untagged" || s == "unavailable:not-published" || token(s.replace(".", "-")),
+        "commit" => hex_pin(s, 40),
+        "build_ns" => wall(s),
+        "history" => s == HISTORY,
+        "baseline" => s == "unavailable:not-published" || (s.starts_with("bo10x-368-v1:") && hex_pin(s[13..s.len()], 64)),
+        "previous" => s == "inapplicable:initial" || hex_pin(s, 64),
+        _ => hex_pin(s, 64)
+    }
+}
+
+// Logical order is not identity. Canonical wire order, including the order
+// of the derived struct members, is checked separately after decoding.
+priv fn normalize_plan(p: ArmPlan) -> ArmPlan fails { Invalid } {
+    if p.schema != "beqp-arm-v1" { fail problem("schema") }
+    let names = ARM_FIELDS.split(" ")
+    let values = Map.new<str, str>()
+    for f in p.fields {
+        if !names.contains(f.name) { fail problem("unknown field") }
+        if values.contains(f.name) { fail problem("duplicate: ${f.name}") }
+        values.insert(f.name.clone(), f.value.clone())
+    }
+    let fields = Vec.new<Fact>()
+    for name in names {
+        let .Some(value) = values.lookup(name) else { fail problem("missing: $name") }
+        if !valid_fact(name, value) { fail problem(name) }
+        fields.push(Fact { name: name.clone(), value })
+    }
+    if fact(p, "reviewer") == fact(p, "engine") { fail problem("reviewer") }
+    if fact(p, "series") == "upstream-pi" && fact(p, "upstream") != "earendil-works/pi" { fail problem("upstream") }
+    ArmPlan { schema: p.schema.clone(), fields }
+}
+
+priv fn fact(p: ArmPlan, name: str) -> str {
+    for f in p.fields { if f.name == name { return f.value.clone() } }
+    ""
+}
+
+@derive(std.Json)
+priv struct Intake { planned: str, reviewer: str, dependencies: str, stager: str }
+
+priv fn intake_id(p: ArmPlan) -> str {
+    sha(std.json.encode(Intake { planned: sha(std.json.encode(p)), reviewer: fact(p, "reviewer"),
+        dependencies: fact(p, "dependencies"), stager: "existing-orbi" }))
+}
+
+priv fn decode_arm(raw: [u8]) -> Arm fails { Invalid } {
+    if raw.len > LIMIT { fail problem("size") }
+    let .Ok(a) = try std.json.decode_bytes<Arm>(raw) else { fail problem("json") }
+    if a.binary != PENDING && !hex_pin(a.binary, 64) { fail problem("binary") }
+    if a.intake != PENDING && !hex_pin(a.intake, 64) { fail problem("intake") }
+    let arm = Arm { plan: normalize_plan(a.plan)?, binary: a.binary.clone(), intake: a.intake.clone() }
+    if !std.bytes.eq(raw, std.json.encode(arm)) { fail problem("noncanonical") }
+    arm
+}
+
+priv fn read_arm(raw: [u8]) -> Arm fails { Invalid } {
+    let a = decode_arm(raw)?
+    let expected = if a.binary == PENDING { PENDING } else { intake_id(a.plan) }
+    if a.intake != expected { fail problem("intake") }
+    a
+}
+
+// Report drift even if the changed fields invalidate the original intake.
+// Equality requires every field, including the receipt, of a checked arm.
+priv fn arm_changes(frozen: Arm, observed: [u8]) -> str fails { Invalid } {
+    let next = decode_arm(observed)?
+    let names = Vec.new<str>()
+    for i in 0..frozen.plan.fields.len() {
+        let f = frozen.plan.fields[i]
+        if f.value != next.plan.fields[i].value { names.push(f.name.clone()) }
+    }
+    if frozen.binary != next.binary { names.push("binary") }
+    if frozen.intake != next.intake { names.push("intake") }
+    std.text.join(names, " ")
+}
+
+// These are independent evaluator inputs, NOT fields an arm can authorize
+// for itself. No protected channel exists here. Only synthetic offline use.
+priv struct TrialGrant { resolved: str, profile: str, grant: str, issuer: str, previous: Option<TrialKey> }
+
+@derive(std.Json)
+priv struct CampaignSeal { resolved: str, campaign: str, witness: str }
+
+priv struct TrialKey { manifest: str, assignment: str, campaign: str, engine: str, sealed: bool }
+
+// The retained reviewer decision and staging record come from outside
+// the arm. Reconstructing its digest from the arm alone proves no approval.
+priv fn synthetic_intake(p: ArmPlan, receipt: Intake, bundle: [u8]) -> str fails { Invalid } {
+    let plan = normalize_plan(p)?
+    if receipt.planned != sha(std.json.encode(plan)) { fail problem("planned") }
+    if receipt.reviewer != fact(plan, "reviewer") { fail problem("reviewer") }
+    if receipt.stager != "existing-orbi" { fail problem("stager") }
+    if receipt.dependencies != fact(plan, "dependencies") { fail problem("dependencies") }
+    check_bundle(plan, bundle)?
+    sha(std.json.encode(receipt))
+}
+
+priv fn synthetic_trial(raw: [u8], receipt: Intake, staged: [u8], executable: [u8], g: TrialGrant) -> TrialKey fails { Invalid } {
+    let a = read_arm(raw)?
+    let p = a.plan
+    if a.binary == PENDING { fail problem("binary") }
+    if g.grant == NO_GRANT || g.grant != fact(p, "grant") { fail problem("grant") }
+    if fact(p, "mode") != "offline" { fail problem("mode") }
+    if g.profile != PROFILE_V1 || g.profile != fact(p, "profile") { fail problem("profile") }
+    let engine = fact(p, "engine")
+    if !token(g.issuer) || g.issuer == engine { fail problem("authority") }
+    if g.resolved != sha(raw) { fail problem("resolved") }
+    let campaign = fact(p, "campaign")
+    let previous = fact(p, "previous")
+    if g.previous is .Some(old) {
+        if !old.sealed || previous != old.manifest { fail problem("previous") }
+        if campaign == old.campaign { fail problem("campaign") }
+    } else if previous != "inapplicable:initial" { fail problem("previous") }
+    if synthetic_intake(p, receipt, staged)? != a.intake { fail problem("intake") }
+    if executable.len == 0 || executable.len > LIMIT || sha(executable) != a.binary { fail problem("binary") }
+    TrialKey { manifest: g.resolved.clone(), assignment: fact(p, "assignment"), campaign, engine, sealed: false }
+}
+
+priv fn sealed_trial(key: TrialKey, seal: CampaignSeal) -> TrialKey fails { Invalid } {
+    if key.sealed || seal.resolved != key.manifest { fail problem("resolved") }
+    if seal.campaign != key.campaign { fail problem("campaign") }
+    if !token(seal.witness) || seal.witness == key.engine || seal.witness == "existing-orbi" { fail problem("witness") }
+    TrialKey { manifest: sha(std.json.encode(seal)), sealed: true, ..key.clone() }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct TrialReceipt { manifest: str, assignment: str, run: str, attempt: str, finding: str, evidence: str }
+
+@derive(Copy)
+priv enum TrialUse { Standalone, Formal }
+
+priv fn bind_trial(scope: TrialUse, key: TrialKey, run: str, attempt: str, raw: [u8]) -> TrialReceipt fails { Invalid } {
+    if scope is .Formal && !key.sealed { fail problem("seal") }
+    if raw.len > LIMIT { fail problem("size") }
+    let .Ok(r) = try std.json.decode_bytes<TrialReceipt>(raw) else { fail problem("receipt") }
+    if !std.bytes.eq(raw, std.json.encode(r)) { fail problem("noncanonical") }
+    if r.manifest != key.manifest { fail problem("manifest") }
+    if r.assignment != key.assignment { fail problem("assignment") }
+    if !token(run) || r.run != run { fail problem("run") }
+    if !token(attempt) || r.attempt != attempt { fail problem("attempt") }
+    if !hex_pin(r.evidence, 64) { fail problem("evidence") }
+    match r.finding {
+        "blocked" | "unsupported" | "incomplete" | "failed" => r,
+        _ => fail problem("finding")
+    }
+}
+
+priv fn check_bundle(p: ArmPlan, staged: [u8]) fails { Invalid } {
+    if staged.len == 0 || staged.len > LIMIT || sha(staged) != fact(p, "dependencies") { fail problem("dependencies") }
+}
+
+// Private stable parent, like the OBCS registry. Check the inert public
+// bundle itself; a claimed intake digest alone is not a store observation.
+priv fn verify_store(p: ArmPlan) needs { std.sys.Fs } fails { Invalid } {
+    let .Ok(dir) = try std.sys.Fs.lstat("store-v1") else { fail problem("store") }
+    if dir.kind != .Dir || (dir.mode & 4095) != 320 { fail problem("store") }
+    let .Ok(listing) = try std.sys.Fs.list_lossless("store-v1") else { fail problem("store") }
+    if !listing.invalid.is_empty() || listing.entries.len() != 1 { fail problem("store") }
+    let leaf = "store-v1/public.bin"
+    let .Ok(file) = try std.sys.Fs.lstat(leaf) else { fail problem("dependencies") }
+    if (file.mode & 4095) != 256 { fail problem("store") }
+    check_bundle(p, single_leaf(leaf, LIMIT)?)?
+}
+
+priv fn replay(pin: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let frozen = read_arm(pinned("frozen-v1.json", pin, LIMIT)?)?
+    let changes = arm_changes(frozen, single_leaf("observed-v1.json", LIMIT)?)?
+    if !changes.is_empty() { fail problem("changed: $changes") }
+    let report = "unchanged planned=${sha(std.json.encode(frozen.plan))}"
+    if frozen.binary == PENDING {
+        report.push(" incomplete=binary")
+    } else {
+        verify_store(frozen.plan)?
+        report.push(" resolved=$pin")
+    }
+    if fact(frozen.plan, "grant") == NO_GRANT { report.push(" blocked=grant") }
+    report.push("; no trial authority\n")
+    report
+}

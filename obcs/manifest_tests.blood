@@ -1,0 +1,223 @@
+namespace bloodorbi.obcs
+
+priv const INERT: str = "6e4f6f0233ad43ec416c7de9b566a36c2a7e815cae5546bb24015fcbeffca774"
+priv const EXE: str = "eb4ffe43c9edcf310dc3513998df4fa1700fc6570c6c46e32dd3af9e028fe720"
+
+priv fn fixture_plan() -> ArmPlan {
+    let fields = Vec.new<Fact>()
+    for name in "adapter artifact assessment benchmark bo10x cache_policy compiler configuration design evaluator fixture hardware helpers host_limits instructions isolation model model_settings obcs options os package patch plugin policy price_book provider runtime source task_bank task_compiler tools workload campaign_limits".split(" ") {
+        fields.push(Fact { name: name.clone(), value: INERT })
+    }
+    for pair in "assignment=task-7 architecture=x86_64 baseline=unavailable:not-published build_ns=9007199254740993 cache=cold campaign=first channel=release commit=c3b7430d145ebedb7248e0b92a86780d14c8c211 dependencies=$INERT engine=another-engine grant=fixture-grant history=fcf8342d0cdba1cfdc9501b1abc8c0456e0f2aded7e219a9eef1981b5e414ffe install=archive mode=offline previous=inapplicable:initial profile=1b4c8f40f5cd6733ec28e49a5da2bcffc77abf2b95520783e60134aa1d61ff4e reviewer=fixture-reviewer series=challenger tag=v1.0 upstream=example/another-engine".split(" ") {
+        let parts = pair.split("=")
+        fields.push(Fact { name: parts[0].clone(), value: parts[1].clone() })
+    }
+    ArmPlan { schema: "beqp-arm-v1", fields }
+}
+
+priv fn change(mut p: ArmPlan, name: str, value: str) {
+    for f in mut p.fields {
+        if f.name == name { f.value = value.clone() }
+    }
+}
+
+priv fn installed(p: ArmPlan) -> Arm fails { Invalid } {
+    let plan = normalize_plan(p)?
+    Arm { intake: intake_id(plan), plan, binary: EXE }
+}
+
+test "BEQP logical order is immaterial but exact writer bytes are mandatory" {
+    let p = fixture_plan()
+    let arm = installed(p)?
+    let raw = std.json.encode(arm)
+    assert std.json.encode(read_arm(raw)?) == raw
+    assert std.json.encode(installed(arm.plan)?) == raw
+    assert (try read_arm(std.json.encode(Arm { plan: p, ..arm.clone() }))).is_err()
+    for bad in [" $raw", "$raw\n", raw.replace("v1.0", r#"\u00761.0"#), raw.replace("v1.0", r#"\ud800"#),
+        raw.replace("\"plan\":", "\"extra\":1,\"plan\":"), raw.replace("\"binary\":", "\"binary\":\"pending\",\"binary\":"),
+        raw.replace("\"plan\":", "\"plan\":{},\"plan\":"), raw.replace("9007199254740993", "01")] {
+        assert (try read_arm(bad)).is_err()
+    }
+    let bytes = std.bytes.of_str(raw)
+    bytes[20] = 255
+    assert (try read_arm(bytes)).is_err()
+    assert (try read_arm(Vec.filled<u8>(LIMIT + 1, 32))) is .Err(e) && e.field == "size"
+}
+
+test "BEQP exact closed field set, version, immutable pins and public history" {
+    let p = fixture_plan()
+    for i in 0..p.fields.len() {
+        let bad = p.clone()
+        bad.fields[i].value = ""
+        assert (try normalize_plan(bad)) is .Err(e) && e.field == p.fields[i].name
+    }
+    let missing = p.clone()
+    let _ = missing.fields.pop()?
+    assert (try normalize_plan(missing)) is .Err(e) && e.field == "missing: upstream"
+    let duplicate = p.clone()
+    duplicate.fields[1] = p.fields[0].clone()
+    assert (try normalize_plan(duplicate)) is .Err(e) && e.field == "duplicate: adapter"
+    duplicate.fields[1].name = "synthetic-secret"
+    assert (try normalize_plan(duplicate)) is .Err(e) && e.field == "unknown field"
+    for key in ["commit", "plugin", "model", "tools", "price_book", "dependencies", "task_compiler", "history", "baseline"] {
+        let bad = p.clone()
+        change(mut bad, key, "latest")
+        assert (try normalize_plan(bad)).is_err()
+    }
+    let later = p.clone()
+    change(mut later, "history", EXE)
+    assert (try normalize_plan(later)) is .Err(e) && e.field == "history"
+    let linked = p.clone()
+    change(mut linked, "baseline", "bo10x-368-v1:$EXE")
+    change(mut linked, "tag", "inapplicable:untagged")
+    assert installed(linked)?.binary == EXE
+    change(mut linked, "engine", "$EXE$EXE")
+    assert (try normalize_plan(linked)) is .Err(e) && e.field == "engine"
+}
+
+priv fn arm_approval() -> Intake {
+    Intake { planned: "36fc6a9fc56300ad5f526b0641ae58659e4e8dbc3eece5bf23c4b47d0b6dbcb6",
+        reviewer: "fixture-reviewer", dependencies: INERT, stager: "existing-orbi" }
+}
+
+priv fn permit(raw: str) -> TrialGrant {
+    TrialGrant { resolved: sha(raw), profile: PROFILE_V1, grant: "fixture-grant", issuer: "fixture-authority", previous: .None }
+}
+
+priv const STORE: str = "approved inert dependencies"
+priv const SAMPLE: str = "synthetic executable"
+
+test "BEQP pending installation and live plan without grant round trip but cannot measure" {
+    let p = normalize_plan(fixture_plan())?
+    let pending = Arm { plan: p.clone(), binary: PENDING, intake: PENDING }
+    let raw = std.json.encode(pending)
+    assert std.json.encode(read_arm(raw)?) == raw
+    assert (try synthetic_trial(raw, arm_approval(), STORE, SAMPLE, permit(raw))) is .Err(e) && e.field == "binary"
+    change(mut p, "mode", "live")
+    change(mut p, "grant", NO_GRANT)
+    let live = std.json.encode(installed(p)?)
+    assert std.json.encode(read_arm(live)?) == live
+    assert (try synthetic_trial(live, arm_approval(), STORE, SAMPLE, permit(live))) is .Err(e) && e.field == "grant"
+    change(mut p, "grant", "fixture-grant")
+    let granted = std.json.encode(installed(p)?)
+    assert (try synthetic_trial(granted, arm_approval(), STORE, SAMPLE, permit(granted))) is .Err(e) && e.field == "mode"
+}
+
+test "BEQP replay identifies each changed pin under one display label with no input disclosure" {
+    let arm = installed(fixture_plan())?
+    let raw = std.json.encode(arm)
+    assert arm_changes(arm, raw)?.is_empty()
+    for key in ["tools", "task_compiler", "plugin", "cache_policy", "model", "helpers", "instructions", "adapter", "price_book", "workload", "configuration"] {
+        let altered = arm.clone()
+        change(mut altered.plan, key, EXE)
+        let stale = std.json.encode(altered)
+        assert arm_changes(arm, stale)? == key
+        assert (try read_arm(stale)) is .Err(e) && e.field == "intake"
+        let fresh = std.json.encode(installed(altered.plan)?)
+        assert arm_changes(arm, fresh)? == "$key intake"
+        assert (try synthetic_trial(fresh, arm_approval(), STORE, SAMPLE, permit(raw))) is .Err(e) && e.field == "resolved"
+    }
+    let moved = arm.clone()
+    change(mut moved.plan, "architecture", "aarch64")
+    change(mut moved.plan, "upstream", "other/another-engine")
+    change(mut moved.plan, "series", "pi-bolt")
+    moved.binary = INERT
+    assert arm_changes(arm, std.json.encode(moved))? == "architecture series upstream binary"
+    change(mut moved.plan, "model", "synthetic-secret:/private/provider")
+    assert (try arm_changes(arm, std.json.encode(moved))) is .Err(e) && e.field == "model"
+}
+
+test "BEQP independent intake and exact profile authority precede synthetic trial" {
+    let arm = installed(fixture_plan())?
+    let raw = std.json.encode(arm)
+    let grant = permit(raw)
+    assert synthetic_intake(fixture_plan(), arm_approval(), STORE)? == arm.intake
+    assert (try synthetic_intake(arm.plan, arm_approval(), "unapproved")) is .Err(e) && e.field == "dependencies"
+    let other = Intake { reviewer: "other", ..arm_approval() }
+    assert (try synthetic_trial(raw, other, STORE, SAMPLE, grant)) is .Err(e) && e.field == "reviewer"
+    let wrong = Intake { stager: "another-engine", ..arm_approval() }
+    assert (try synthetic_trial(raw, wrong, STORE, SAMPLE, grant)) is .Err(e) && e.field == "stager"
+    let swapped = Intake { dependencies: EXE, ..arm_approval() }
+    assert (try synthetic_trial(raw, swapped, STORE, SAMPLE, grant)) is .Err(e) && e.field == "dependencies"
+    assert (try synthetic_trial(raw, arm_approval(), "replaced", SAMPLE, grant)) is .Err(e) && e.field == "dependencies"
+    assert (try synthetic_trial(raw, arm_approval(), STORE, "stale binary", grant)) is .Err(e) && e.field == "binary"
+    assert (try synthetic_trial(raw, arm_approval(), STORE, SAMPLE, TrialGrant { grant: "other", ..grant.clone() })) is .Err(e) && e.field == "grant"
+    assert (try synthetic_trial(raw, arm_approval(), STORE, SAMPLE, TrialGrant { profile: EXE, ..grant.clone() })) is .Err(e) && e.field == "profile"
+    assert (try synthetic_trial(raw, arm_approval(), STORE, SAMPLE, TrialGrant { issuer: "another-engine", ..grant.clone() })).is_err()
+    let replaced = std.json.encode(Arm { binary: INERT, ..arm.clone() })
+    assert (try synthetic_trial(replaced, arm_approval(), STORE, SAMPLE, grant)) is .Err(e) && e.field == "resolved"
+    assert arm_changes(arm, replaced)? == "binary"
+    assert (try read_arm(std.json.encode(Arm { binary: "latest", ..arm.clone() }))).is_err()
+    assert (try read_arm(std.json.encode(Arm { intake: EXE, ..arm.clone() }))).is_err()
+    let conflict = arm.plan.clone()
+    change(mut conflict, "reviewer", "existing-orbi")
+    assert (try normalize_plan(conflict)).is_err()
+}
+
+test "BEQP seal binds assignment receipts without rewriting the plan or converting missing evidence to success" {
+    let arm = installed(fixture_plan())?
+    let raw = std.json.encode(arm)
+    let trial = synthetic_trial(raw, arm_approval(), STORE, SAMPLE, permit(raw))?
+    assert trial.manifest == sha(raw)
+    assert trial.manifest != sha(std.json.encode(arm.plan))
+    let seal = CampaignSeal { resolved: sha(raw), campaign: "first", witness: "fixture-witness" }
+    let formal = sealed_trial(trial, seal)?
+    assert formal.manifest != trial.manifest
+    assert (try sealed_trial(trial, CampaignSeal { resolved: EXE, ..seal.clone() })).is_err()
+    assert (try sealed_trial(trial, CampaignSeal { witness: "another-engine", ..seal.clone() })).is_err()
+    for finding in ["failed", "blocked", "unsupported", "incomplete"] {
+        let receipt = TrialReceipt { manifest: formal.manifest.clone(), assignment: "task-7", run: "fixture", attempt: "one", finding: finding.clone(), evidence: EXE }
+        let bytes = std.json.encode(receipt)
+        assert bind_trial(.Formal, formal, "fixture", "one", bytes)?.finding == finding
+        assert (try bind_trial(.Formal, formal, "fixture", "two", bytes)) is .Err(e) && e.field == "attempt"
+        let standalone = bytes.replace(formal.manifest, trial.manifest)
+        assert bind_trial(.Standalone, trial, "fixture", "one", standalone)?.finding == finding
+        assert (try bind_trial(.Formal, trial, "fixture", "one", standalone)) is .Err(e) && e.field == "seal"
+        assert (try bind_trial(.Formal, formal, "fixture", "one", standalone)) is .Err(e) && e.field == "manifest"
+        assert (try bind_trial(.Formal, formal, "fixture", "one", bytes.replace("task-7", "task-8"))).is_err()
+        assert (try bind_trial(.Formal, formal, "fixture", "one", bytes.replace(finding, "pass"))).is_err()
+        assert (try bind_trial(.Formal, formal, "fixture", "one", bytes.replace(EXE, ""))).is_err()
+    }
+    assert std.json.encode(arm) == raw
+}
+
+test "BEQP approved correction retains the old sealed campaign and cannot silently rescore it" {
+    let raw = std.json.encode(installed(fixture_plan())?)
+    let trial = synthetic_trial(raw, arm_approval(), STORE, SAMPLE, permit(raw))?
+    let seal = CampaignSeal { resolved: sha(raw), campaign: "first", witness: "fixture-witness" }
+    let old = sealed_trial(trial, seal)?
+    let result = std.json.encode(TrialReceipt { manifest: old.manifest.clone(), assignment: "task-7", run: "fixture", attempt: "one", finding: "failed", evidence: EXE })
+    let next = fixture_plan()
+    change(mut next, "plugin", EXE)
+    change(mut next, "previous", old.manifest)
+    let reused = std.json.encode(installed(next)?)
+    let reuse = TrialGrant { previous: .Some(old.clone()), ..permit(reused) }
+    assert (try synthetic_trial(reused, arm_approval(), STORE, SAMPLE, reuse)) is .Err(e) && e.field == "campaign"
+    change(mut next, "campaign", "second")
+    let revised = std.json.encode(installed(next)?)
+    assert (try synthetic_trial(revised, arm_approval(), STORE, SAMPLE, permit(revised))) is .Err(e) && e.field == "previous"
+    let approved = TrialGrant { previous: .Some(old.clone()), ..permit(revised) }
+    assert (try synthetic_trial(revised, arm_approval(), STORE, SAMPLE, reuse)) is .Err(e) && e.field == "resolved"
+    assert (try synthetic_trial(revised, arm_approval(), STORE, SAMPLE, approved)) is .Err(e) && e.field == "planned"
+    let renewed = Intake { planned: sha(std.json.encode(normalize_plan(next)?)), ..arm_approval() }
+    let corrected = synthetic_trial(revised, renewed, STORE, SAMPLE, approved)?
+    let fresh = sealed_trial(corrected, CampaignSeal { campaign: "second", resolved: sha(revised), ..seal.clone() })?
+    assert fresh.manifest != old.manifest
+    assert (try bind_trial(.Formal, fresh, "fixture", "one", result)).is_err()
+    assert bind_trial(.Formal, old, "fixture", "one", result)?.finding == "failed"
+}
+
+test "BEQP replay pins independent input and reports held plans without an installation or a store" {
+    provide { std.sys.MemFs } {
+        let p = normalize_plan(fixture_plan())?
+        change(mut p, "grant", NO_GRANT)
+        let raw = std.json.encode(Arm { plan: p.clone(), binary: PENDING, intake: PENDING })
+        std.sys.write_text("frozen-v1.json", raw)?
+        std.sys.write_text("observed-v1.json", raw)?
+        let report = replay(sha(raw))?
+        assert report == "unchanged planned=${sha(std.json.encode(p))} incomplete=binary blocked=grant; no trial authority\n"
+        assert (try replay(EXE)) is .Err(e) && e.field == "digest"
+        std.sys.write_text("observed-v1.json", raw.replace("fixture-reviewer", "untrusted-secret"))?
+        assert (try replay(sha(raw))) is .Err(e) && e.field == "changed: reviewer"
+    }
+}

@@ -55,10 +55,16 @@ including the offline toolchain smoke test and clean Git status before and after
 
 ## What remains planned
 
-OpenCode is the planned coding agent and BloodDive is intended for observing
-and interacting with applications in an isolated desktop. Neither is integrated
-or required here. ORBI's `status`, `config`, `explain` and `doctor` commands
-are not available.
+**Engine selection remains open.** OpenCode is one candidate, not a default.
+No engine, model or desktop driver is integrated or needed for this build.
+The [proposed architecture](docs/architecture/README.md) keeps scheduling,
+checks and publication in native Blood. Only BloodDive would observe or act
+on an isolated desktop, with separate authorization. ORBI's `status`, `config`,
+`explain` and `doctor` commands are not available.
+
+The separate OBCS package checks specifications and synthetic records, not
+live engines. See the [selection decision and evidence limits](docs/decisions/engine.md)
+before interpreting a successful build.
 
 **Generation Zero:** only the current owner may dispatch work, and existing
 ORBI alone delivers tracked changes. BloodOrbi is not self-hosting. A rehearsal

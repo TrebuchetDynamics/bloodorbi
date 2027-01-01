@@ -1,0 +1,132 @@
+namespace bloodorbi.https
+
+// Inventory only. Opaque option descriptors are never dereferenced.
+extern service Curl {
+    fn option(name: std.ffi.CStr) -> Option<std.ffi.Ptr<u8>> = "curl_easy_option_by_name"
+}
+
+// Synthetic gh api --include: LF after status, CRLF after each field and blank line.
+priv fn frame(status: str, extra: str, body: str) -> str {
+    "HTTP/2.0 $status\nX-Ratelimit-Resource: core\r\nX-Ratelimit-Remaining: 7\r\nX-Ratelimit-Reset: 1234\r\n$extra\r\n$body"
+}
+
+// Only the controlled transcript subset below, not an HTTP implementation.
+struct Sample {
+    status: u64, resource: str, remaining: u64, reset: u64, retry: Option<u64>, body: str
+}
+
+priv fn number(value: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(value)
+    n
+}
+
+priv fn sample(raw: str) -> Option<Sample> {
+    if raw.len() > 256 { return .None }
+    // Only the first blank line ends the headers. JSON whitespace counts as body bytes.
+    let separator = "\r\n\r\n"
+    let .Ok(end) = try raw.find(separator) else { return .None }
+    let lines = raw[0..end].lines()
+    if lines.is_empty() { return .None }
+    let first = lines[0].split(" ")
+    if first.len() < 2 || first[0] != "HTTP/2.0" { return .None }
+    let fields = Map.new<str, str>()
+    for i in 1..lines.len() {
+        let pair = lines[i].split(": ")
+        if pair.len() != 2 { return .None }
+        let key = std.text.ascii_lower_str(pair[0])
+        if fields.contains(key) { return .None }
+        fields.insert(move key, pair[1].trim())
+    }
+    let .Some(resource) = fields.lookup("x-ratelimit-resource") else { return .None }
+    if resource != "core" && resource != "search" && resource != "graphql" { return .None }
+    let .Some(status) = number(first[1]) else { return .None }
+    let .Some(remaining) = number(fields.get("x-ratelimit-remaining") ?? "") else { return .None }
+    let .Some(reset) = number(fields.get("x-ratelimit-reset") ?? "") else { return .None }
+    let retry: Option<u64> = .None
+    if fields.lookup("retry-after") is .Some(value) {
+        let .Some(seconds) = number(value) else { return .None }
+        retry = .Some(seconds)
+    }
+    let body = raw[end + separator.len()..raw.len()].clone()
+    .Some(Sample { status, resource, remaining, reset, retry, body })
+}
+
+// Compare against the independent synthetic sender, not just an HTTP error code.
+priv fn retained(raw: str, expected_resource: str) -> bool {
+    let .Some(s) = sample(raw) else { return false }
+    s.status == 429 && s.resource == expected_resource && s.remaining == 7 &&
+        s.reset == 1234 && s.retry == .Some(17)
+}
+
+priv fn outcome(raw: str, complete: bool, cache_matches: bool) -> str {
+    if !complete { return "incomplete" }
+    let .Some(s) = sample(raw) else { return "unknown" }
+    if s.body.len() > 8 { return "oversize" }
+    if s.resource != "core" { return "unknown" }
+    if s.status == 304 {
+        if cache_matches && s.body.is_empty() { return "revalidated" }
+        return "stale"
+    }
+    if s.status >= 300 && s.status < 400 { return "redirect" }
+    if s.status == 429 || (s.status == 403 && (s.retry.is_some() || s.remaining == 0)) { return "cooldown" }
+    if s.status != 200 { return "denied" }
+    let .Ok(items) = try std.json.decode<Vec<u64>>(s.body) else { return "invalid" }
+    if items.is_empty() { return "empty" }
+    "data"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Curl } {
+        assert Curl.option(c"BLOODORBI_UNKNOWN") is .None
+        for name in [c"CAINFO", c"SSL_VERIFYPEER", c"SSL_VERIFYHOST", c"PROTOCOLS_STR",
+            c"FOLLOWLOCATION", c"HEADERFUNCTION", c"WRITEFUNCTION", c"XFERINFOFUNCTION",
+            c"NOPROGRESS", c"CONNECTTIMEOUT_MS", c"TIMEOUT_MS"] {
+            assert Curl.option(name) is .Some(_)
+        }
+    }
+    std.sys.Stdio.write_out("libcurl: 11 option names found, unknown refused; not a transfer\n")?
+
+    let ok = frame("200 OK", "", "[]")
+    assert outcome(ok, true, false) == "empty"
+    assert outcome(frame("200 OK", "", "[123456]"), true, false) == "data"
+    assert outcome(frame("200 OK", "", "[\r\n\r\n12]"), true, false) == "data"
+    assert outcome(ok.replace("\r\n\r\n", "\r\n"), true, false) == "unknown"
+    for body in ["", "[", "[1,", "[]x", "{}"] {
+        assert outcome(frame("200 OK", "", body), true, false) == "invalid"
+    }
+    assert outcome(frame("200 OK", "", "[1234567]"), true, false) == "oversize"
+    assert outcome(ok, false, false) == "incomplete"
+    let unchanged = frame("304 Not Modified", "", "")
+    assert outcome(unchanged, true, true) == "revalidated"
+    assert outcome(unchanged, true, false) == "stale"
+    assert outcome(frame("302 Found", "Location: https://foreign.invalid/\r\n", "[]"), true, false) == "redirect"
+    assert outcome(frame("403 Forbidden", "", "[]"), true, false) == "denied"
+    std.sys.Stdio.write_out("Synthetic: empty/data, malformed, oversize, disconnect, 304 hit/miss, redirect, denial\n")?
+
+    let limited = frame("429 Too Many Requests", "Retry-After: 17\r\n", "[]")
+    assert outcome(limited, true, false) == "cooldown"
+    // Body failure must not erase the refusal headers already observed.
+    let large = limited.replace("[]", "[1234567]")
+    assert outcome(large, true, false) == "oversize" && retained(large, "core")
+    let spaced = limited.replace("[]", "[\r\n\r\n123]")
+    assert outcome(spaced, true, false) == "oversize" && retained(spaced, "core")
+    let full = limited.clone()
+    for _ in limited.len()..256 { full.push(" ") }
+    assert outcome(full, true, false) == "oversize" && retained(full, "core")
+    full.push(" ")
+    assert outcome(full, true, false) == "unknown"
+    assert outcome(limited, false, false) == "incomplete" && retained(limited, "core")
+    assert outcome(limited.replace("429", "403"), true, false) == "cooldown"
+    assert outcome(frame("403 Forbidden", "", "").replace("Remaining: 7", "Remaining: 0"), true, false) == "cooldown"
+    for resource in ["core", "search", "graphql"] {
+        assert retained(limited.replace("core", resource), resource)
+    }
+    assert !retained(limited, "search")
+    assert !retained(limited.replace("Retry-After: 17\r\n", ""), "core")
+    for bad in [ok.replace("core", ""), ok.replace("core", "search"), ok.replace("Reset", "Other"),
+        limited.replace("17", "17, 2"),
+        frame("200 OK", "X-RateLimit-Resource: search\r\n", "[]")] {
+        assert outcome(bad, true, false) == "unknown"
+    }
+    std.sys.Stdio.write_out("Synthetic: 403/429 cooldown, three quota resources, lost/ambiguous headers detected\n")?
+}

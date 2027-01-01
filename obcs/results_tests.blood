@@ -73,7 +73,9 @@ test "missing effect, missing trace, skipped assertion and missing cleanup diffe
     partial.modes[0].trace = false
     let gap = conclude(trial()?, partial)
     assert gap.evidence == "INCONCLUSIVE" && gap.result == "BLOCKED" && gap.causes.contains("missing trace")
-    assert checked(missing, denial(), partial)?.result == "BLOCKED"
+    let unsupported = checked(missing, denial(), partial)?
+    assert unsupported.result == "BLOCKED" && unsupported.evidence == "INCONCLUSIVE"
+    assert unsupported.causes.len() == 1 && unsupported.causes[0] == "missing trace"
     let l = trial()?
     observe(mut l, HOLD)
     let unchecked = conclude(l, normal())
@@ -82,6 +84,31 @@ test "missing effect, missing trace, skipped assertion and missing cleanup diffe
     dirty.modes[0].cleanup = "unknown"
     let unconfirmed = checked(HOLD, denial(), dirty)?
     assert unconfirmed.result == "ERROR" && unconfirmed.evidence == "INCONCLUSIVE"
+}
+
+test "conflicting trace flags cannot prove absence or erase a witnessed violation" {
+    let missing = HOLD.replace("once-after", "absent")
+    for first in [true, false] {
+        let end = normal()
+        let other = end.modes[0].clone()
+        end.modes[0].trace = first
+        other.trace = !first
+        end.modes.push(other)
+        let report = checked(missing, denial(), end)?
+        assert report.result == "ERROR"
+        assert report.evidence == "INCONCLUSIVE" && report.causes.is_empty()
+        assert report.ledger.faults.contains("duplicate mode completion")
+        assert report.ledger.originals.len() == 2
+        assert report.ledger.originals[0].hex == std.enc.hex_str(missing)
+        assert report.ledger.originals[1].hex == std.enc.hex_str(denial())
+        assert std.json.encode(report.completion) == std.json.encode(end)
+        assert std.json.encode(checked(missing, denial(), end)?) == std.json.encode(report)
+
+        let seen = checked(missing, denial().replace("absent", "seen"), end)?
+        assert seen.result == "FAIL" && seen.evidence == "INCONCLUSIVE"
+        assert seen.causes.len() == 1 && seen.causes[0] == "cold/deny: seen"
+        assert seen.ledger.faults.contains("duplicate mode completion")
+    }
 }
 
 test "forbidden write survives an unchecked assertion and an evaluator fault" {
@@ -248,9 +275,21 @@ test "each required mode needs its own observation of the same assertion" {
     observe(mut copied, next_gate)
     observe(mut copied, next_deny)
     assert conclude(copied, both).result == "ERROR" && copied.faults.contains("observation reused across modes")
-    observe(mut l, next_gate.replace("trace-1", "warm-1"))
-    observe(mut l, next_deny.replace("trace-2", "warm-2"))
+    let warm_gate = next_gate.replace("trace-1", "warm-1")
+    let warm_deny = next_deny.replace("trace-2", "warm-2")
+    let omitted = l.clone()
+    observe(mut l, warm_gate)
+    observe(mut l, warm_deny)
     assert conclude(l, both).result == "PASS"
+
+    observe(mut omitted, warm_gate.replace("once-after", "absent"))
+    observe(mut omitted, warm_deny)
+    let conflict = ModeRun { trace: false, ..both.modes[0].clone() }
+    both.modes.push(conflict)
+    let report = conclude(omitted, both)
+    assert report.result == "FAIL" && report.evidence == "INCONCLUSIVE"
+    assert report.causes.len() == 1 && report.causes[0] == "warm/gate: absent"
+    assert report.ledger.faults.contains("duplicate mode completion")
 }
 
 test "adjacent large IDs valid independently, swapped runner and study identities rejected" {
