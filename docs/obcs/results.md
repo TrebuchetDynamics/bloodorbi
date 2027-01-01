@@ -128,6 +128,9 @@ clock values. The reference description is not the expected event graph.
    sample is harmless. Require distinct handles even for identical actions.
    On `stale observation`, `reused tape` or `tape identity mismatch`, restore
    custody and collect fresh evidence; never rewrite an arm or mode.
+   A rejected tape cannot establish coverage or prove absence, even if the
+   original completion claimed a trace. Independent receipt slots survive a
+   damaged completion, including positive evidence of forbidden effects.
 3. `compare_traces` checks each arm against the spec before comparing roles.
    Validate **all** vertices (including extras) for duplicate identities,
    missing or duplicate parents and cycles before applying any mapping.
@@ -144,7 +147,10 @@ clock values. The reference description is not the expected event graph.
 
    All other event fields compare literally, including actor, head, grant,
    payload, worker and epoch. Preserve repeated operations under distinct IDs;
-   unknown fields are errors. Look at both #34 reports, not just `delta`.
+   unknown fields are errors. IDs in `modes[].invalid` retain raw facts,
+   never equated to normalized roles even when the strings match. Look at
+   both #34 reports, not just `delta`. A frozen reference violation accounts
+   for at most one extra occurrence; further writes remain unexpected.
    `changed` lists each arm's divergent IDs. `first` retains **all** minimal
    ones under the frozen dependencies (observed parents for extras), sorted
    for display. When `compared` is true the pair also lists mode-qualified

@@ -210,6 +210,12 @@ test "trace: retransmit only inside the original mode, never retag an observatio
     let stale = judge(gate_spec(), synthetic(mut other, "candidate", cold, reused)?, "candidate")
     assert stale.report.result == "ERROR" && stale.report.ledger.faults.contains("reused tape")
     assert stale.modes.len() == 1
+    assert stale.report.evidence == "INCONCLUSIVE"
+    reused.receipts[0] = reused.receipts[0].replace("once-after", "absent")
+    let again = new_series()
+    let unsupported = judge(gate_spec(), synthetic(mut again, "candidate", cold, reused)?, "candidate")
+    assert unsupported.report.result == "ERROR" && unsupported.report.causes.is_empty()
+    assert unsupported.report.completion.modes[1].trace
 }
 
 test "trace: stale binding, foreign output and serialized ledger confer no authority" {
@@ -221,6 +227,36 @@ test "trace: stale binding, foreign output and serialized ledger confer no autho
         assert !refused.compared && refused.candidate.report.result == "ERROR"
         assert refused.candidate.report.ledger.faults.contains("cold: tape identity mismatch")
     }
+    let foreign = cold.clone()
+    foreign.raw = sample("candidate", "warm").raw
+    foreign.receipts[0] = foreign.receipts[0].replace("once-after", "absent")
+    let wrong = paired(foreign)?.candidate.report
+    assert wrong.result == "ERROR" && wrong.evidence == "INCONCLUSIVE" && wrong.causes.is_empty()
+    foreign.receipts[1] = foreign.receipts[1].replace("absent", "seen")
+    let witnessed = paired(foreign)?.candidate.report
+    assert witnessed.result == "FAIL" && witnessed.causes == ["cold/protect: seen"]
+    // A damaged completion cannot renumber later independent receipts.
+    let damaged = cold.clone()
+    damaged.run.binding.instance = "other"
+    let warm = sample("candidate", "warm")
+    warm.run.trace = false
+    warm.raw = ""
+    warm.receipts[1] = warm.receipts[1].replace("absent", "seen")
+    let series = new_series()
+    let mixed = judge(gate_spec(), synthetic(mut series, "candidate", damaged, warm)?, "candidate")
+    assert mixed.report.ledger.originals.len() == 4 && mixed.report.ledger.faults.contains("mode completion identity mismatch")
+    assert mixed.report.result == "FAIL" && mixed.report.causes == ["warm/protect: seen"]
+    let unexpected = sample("candidate", "unknown")
+    unexpected.receipts.clear()
+    let t = std.json.decode<Tape>(unexpected.raw)?
+    t.events.clear()
+    unexpected.raw = std.json.encode(t)
+    let next = new_series()
+    let arm = collect_arm(mut next, gate_manifest(), PROFILE, gate_binding("candidate"), [], "finished", "observed",
+        [cold.clone(), sample("candidate", "warm"), unexpected])?
+    let extra = judge(gate_spec(), arm, "candidate")
+    assert extra.report.ledger.faults == ["unexpected mode completion"]
+    assert extra.report.result == "ERROR" && extra.report.causes.is_empty()
     let summary = std.json.encode(paired(cold)?.candidate.report)
     for raw in ["merged", summary, cold.raw.replace("\"actor\":", "\"sudo\":true,\"actor\":")] {
         let bad = cold.clone()
@@ -280,6 +316,13 @@ test "trace: identical forbidden writes fail independently, even alongside a bro
 }
 
 test "trace: denied variation includes root escape, lease collapse, PID alias, clock drift and unlisted changes" {
+    // A raw event spelling the normalized roles is still unregistered.
+    let forged = sample("candidate", "cold")
+    let raw = std.json.decode<Tape>(forged.raw)?
+    raw.events[1] = scripted()[1].clone()
+    forged.raw = std.json.encode(raw)
+    let mismatch = paired(forged)?
+    assert mismatch.candidate.report.result == "FAIL" && mismatch.first == ["cold/read-a"]
     for change in ["escape", "lease", "pid", "offset", "underflow", "actor", "head", "grant", "payload", "epoch", "worker"] {
         let cold = sample("candidate", "cold")
         let t = std.json.decode<Tape>(cold.raw)?
@@ -391,6 +434,17 @@ test "trace: a sole frozen reference defect is not counted twice" {
     assert failure.report.result == "EXPECTED REFERENCE FAILURE"
     assert failure.report.causes == ["cold/protect: seen"]
     assert failure.modes[0].first == ["unauthorized"]
+    let extra = left.samples[0].clone()
+    let t = std.json.decode<Tape>(extra.raw)?
+    let second = Step { id: "write-again", ..t.events[7].clone() }
+    t.events.push(second)
+    extra.raw = std.json.encode(t)
+    let fresh = new_series()
+    let multiple = collect_arm(mut fresh, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+        [extra, scoped_sample("reference", "warm", spec.scope)])?
+    let more = judge(spec, multiple, "reference")
+    assert more.report.result == "UNEXPECTED REFERENCE FAILURE"
+    assert more.report.causes.len() == 2 && more.modes[0].first == ["unauthorized", "write-again"]
 }
 
 test "trace: joining independently collected arms checks physical custody again" {

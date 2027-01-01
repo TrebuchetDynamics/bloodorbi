@@ -196,10 +196,10 @@ priv fn inspect_run(m: ModeRun, mode: Mode, limit: str, mut faults: Vec<str>, mu
 }
 
 priv fn conclude(l: Ledger, end: Completion) -> AttemptReport {
-    conclude_with(l, end, [])
+    conclude_with(l, end, [], [])
 }
 
-priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>) -> AttemptReport {
+priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected: Vec<u64>) -> AttemptReport {
     let ledger = l.clone()
     let faults = l.faults.clone()
     let causes = violations.clone()
@@ -225,7 +225,8 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>) -> Attem
     let traces = Set.new<str>()
     let checked = Set.new<str>()
     let modes = Set.new<str>()
-    for m in end.modes {
+    for i in 0..end.modes.len() {
+        let m = end.modes[i].clone()
         if m.scope != l.scope || m.binding != l.binding {
             faults.push("mode completion identity mismatch")
             continue
@@ -237,8 +238,11 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>) -> Attem
             found = true
             let before = faults.len()
             inspect_run(m, mode, l.scenario.timeout_ns, mut faults, mut causes)
-            if m.trace { let _ = traces.insert(m.mode.clone()) }
-            if !m.trace || faults.len() != before { complete = false }
+            // Retain the original completion, but a rejected capture cannot
+            // establish coverage or prove absence for this mode.
+            if m.trace && !rejected.contains(i) { let _ = traces.insert(m.mode.clone()) }
+            else { complete = false }
+            if faults.len() != before { complete = false }
         }
         if !found { faults.push("unexpected mode completion") }
     }

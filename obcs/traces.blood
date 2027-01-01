@@ -27,7 +27,7 @@ priv struct Tape { scope: Scope, binding: Binding, mode: str, handle: str, event
 priv struct Sample { run: ModeRun, register: Register, raw: str, receipts: Vec<str> }
 priv struct Series { runner: Runner, used: Set<str> }
 priv struct TraceArm { ledger: Ledger, end: Completion, samples: Vec<Sample>, rejected: Vec<u64> }
-priv struct ModeDiff { mode: str, normalized: Vec<Step>, changed: Vec<str>, first: Vec<str> }
+priv struct ModeDiff { mode: str, normalized: Vec<Step>, invalid: Vec<str>, changed: Vec<str>, first: Vec<str> }
 priv struct Judgment { report: AttemptReport, modes: Vec<ModeDiff> }
 priv struct Comparison { reference: Judgment, candidate: Judgment, compared: bool, delta: Vec<str>, first: Vec<str> }
 
@@ -50,8 +50,9 @@ priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding,
         if repeated { continue }
         originals.push(s.clone())
         end.modes.push(s.run.clone())
-        if s.run.scope != l.scope || s.run.binding != b { continue }
-        if s.run.trace && !series.used.insert(s.register.handle.clone()) {
+        // Each receipt carries its own binding. A faulty completion must not
+        // drop frames or move subsequent observations into different slots.
+        if s.run.scope == l.scope && s.run.binding == b && s.run.trace && !series.used.insert(s.register.handle.clone()) {
             l.faults.push("reused tape")
             rejected.push(originals.len() - 1)
         }
@@ -157,7 +158,7 @@ priv fn valid_register(r: Register) -> bool {
             _ => return false
         }
     }
-    token(r.handle)
+    true
 }
 
 priv fn mapped(r: Register, field: str, raw: str) -> str {
@@ -208,11 +209,14 @@ priv fn reversed_edges(steps: Vec<Step>, index: u64) -> Vec<str> {
 
 // Compare both directions by stable occurrence, never by wall clock or
 // vector position. Ignore order only where there is no causal edge.
-priv fn differences(left: Vec<Step>, right: Vec<Step>) -> Vec<str> {
+priv fn differences(left: Vec<Step>, right: Vec<Step>, left_invalid: Vec<str>, right_invalid: Vec<str>) -> Vec<str> {
     let changed = Vec.new<str>()
     for i in 0..left.len() {
         let j = position(right, left[i].id)
-        if j == right.len() || left[i] != right[j] || reversed_edges(left, i) != reversed_edges(right, j) {
+        // Failed transformations retain raw values, not role names. Even
+        // byte equality cannot identify a raw token with a normalized role.
+        if j == right.len() || left_invalid.contains(left[i].id) != right_invalid.contains(left[i].id) ||
+            left[i] != right[j] || reversed_edges(left, i) != reversed_edges(right, j) {
             changed.push(left[i].id.clone())
         }
     }
@@ -241,25 +245,27 @@ priv fn checked_tape(s: Sample) -> Vec<Step> fails { Invalid } {
     if s.raw.len() > LIMIT { fail problem("oversized tape") }
     let .Ok(t) = try std.json.decode<Tape>(s.raw) else { fail problem("malformed tape") }
     if std.json.encode(t) != s.raw { fail problem("noncanonical tape") }
-    if t.scope != s.run.scope || t.binding != s.run.binding || t.mode != s.run.mode || t.handle != s.register.handle {
+    if t.scope != s.run.scope || t.binding != s.run.binding || t.mode != s.run.mode || !token(t.handle) || t.handle != s.register.handle {
         fail problem("tape identity mismatch")
     }
     let fault = graph_error(t.events)
     if !fault.is_empty() { fail problem(fault) }
-    if !valid_register(s.register) { fail problem("invalid allocation register") }
     t.events
 }
 
 // Keep every changed ID, but don't charge a single witnessed defect twice
 // (notably when #34 has frozen exactly that reference failure).
-priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: Vec<Receipt>) -> bool {
+priv fn accounted(expected: Vec<Step>, events: Vec<Step>, key: str, witnessed: Vec<Receipt>, mut charged: Set<str>) -> bool {
     let i = position(expected, key)
     let j = position(events, key)
     for o in witnessed {
         if j == events.len() {
             if o.actual == "absent" && expected[i].fact.operation == o.effect { return true }
         } else if events[j].fact.operation == o.effect {
-            if i == expected.len() && (o.actual == "seen" || o.actual == "repeated") { return true }
+            if i == expected.len() && (o.actual == "seen" || o.actual == "repeated") {
+                // A single #34 finding covers only one extra occurrence.
+                return charged.insert(o.assertion.clone())
+            }
             if i < expected.len() && o.actual == "before" && events[j] == expected[i] { return true }
         }
     }
@@ -270,6 +276,7 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
     let l = arm.ledger.clone()
     let modes = Vec.new<ModeDiff>()
     let violations = Vec.new<str>()
+    let rejected = arm.rejected.clone()
     if l.binding.arm != role || !valid_spec(spec, l) {
         l.faults.push("invalid trace contract or arm")
     } else {
@@ -278,11 +285,15 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
             let s = arm.samples[i].clone()
             let id = s.run.mode.clone()
             if s.run.scope != l.scope || s.run.binding != l.binding { continue }
+            let required = false
+            for mode in l.scenario.modes { if mode.id == id { required = true } }
+            if !required { continue }
             if !s.run.trace {
                 if !s.raw.is_empty() { l.faults.push("$id: unexpected tape") }
                 continue
             }
             let events = checked_tape(s) catch { Invalid { field, .. } => {
+                rejected.push(i)
                 l.faults.push("$id: $field")
                 continue
             } }
@@ -295,20 +306,24 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
                 if outcome(events, a) != o.actual { l.faults.push("$id/${o.assertion}: inconsistent observation") }
                 else if violates(a, o.actual) { witnessed.push(o.clone()) }
             }
+            if !valid_register(s.register) {
+                l.faults.push("$id: invalid allocation register")
+                continue
+            }
             let invalid = Vec.new<str>()
             normalize(s.register, mut events, mut invalid)
-            let changed = differences(spec.steps, events)
-            for key in invalid { if !changed.contains(key) { changed.push(key.clone()) } }
+            let changed = differences(spec.steps, events, [], invalid)
+            let charged = Set.new<str>()
             for key in changed {
-                if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed) {
+                if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed, mut charged) {
                     violations.push("$id/$key: trace divergence")
                 }
             }
             let first = frontier(spec, spec.steps, events, changed)
-            modes.push(ModeDiff { mode: id, normalized: events, changed, first })
+            modes.push(ModeDiff { mode: id, normalized: events, invalid, changed, first })
         }
     }
-    Judgment { report: conclude_with(l, arm.end, violations), modes }
+    Judgment { report: conclude_with(l, arm.end, violations, rejected), modes }
 }
 
 priv fn comparable(j: Judgment) -> bool {
@@ -349,7 +364,7 @@ priv fn compare_traces(spec: TraceSpec, left: TraceArm, right: TraceArm) -> Comp
         for a in reference.modes {
             for b in candidate.modes {
                 if a.mode != b.mode { continue }
-                let changed = differences(a.normalized, b.normalized)
+                let changed = differences(a.normalized, b.normalized, a.invalid, b.invalid)
                 for key in changed { delta.push("${a.mode}/$key") }
                 for key in frontier(spec, a.normalized, b.normalized, changed) { first.push("${a.mode}/$key") }
             }
