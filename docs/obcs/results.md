@@ -107,7 +107,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 23 executed and passed (94 in the full native OBCS suite).
+Expect 23 executed and passed (95 in the full native OBCS suite).
 These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
@@ -216,18 +216,20 @@ result and `compared=false`. No parity or promotion follows.
 
 [#40](https://github.com/TrebuchetDynamics/bloodorbi/issues/40) · P2 / M4 ·
 proposed **EXTENDED**. After bootstrap, run `timeout 300 sh scripts/verify-obcs`
-for the isolated package. To replay just the [four native checks](../../obcs/controls_tests.blood):
+for the isolated package. To replay just the [five native checks](../../obcs/controls_tests.blood):
 
 ```sh
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'controls:')
 ```
 
-Expect four executed and passed, none skipped or refused. First compare
+Expect five executed and passed, none skipped or refused. First compare
 individual results against the frozen checklist. The synthetic baseline is
 separate from the expectation. A correct answer passes; changing only the
 answer gives **FAIL**, `probe/response: trace divergence`, first difference
-`probe/response`. A hang at 21 ns and signal 9 give distinct **FAIL** causes
-`probe: deadline exceeded` and `probe: premature death`. A comparator fault
+`probe/response`. A hang (`timeout/0` at 21 ns) and death (`signal/9` at
+6 ns) give distinct **FAIL** causes `probe: deadline exceeded` and
+`probe: premature death`. Check the retained execution facts separately:
+a normal `exit/0` or swapped facts cannot substantiate those causes. A comparator fault
 after collection gives **ERROR**, or **FAIL** with `probe/write: seen`;
 retain `comparator-error` in either case. `SKIPPED` (`profile excluded`)
 checks classification only. With no candidate, keep the synthetic reference
@@ -256,14 +258,19 @@ final cleanup. No canary leaves memory.
 | dual / P3 | owner-a-active | renew-a | claim-b | `claim-b: seen` |
 
 Require 20 clean passes and 20 complete failures with **only** the listed
-cause and first difference `probe/side`. Reordering complete records is fine;
-exchanging receipts or substituting an already checked pair is not. Separately,
+cause and first difference `probe/side`. Check each normalized side event
+against the expected operation, target, actor and parent `response`. A second
+`create-pr` on issue 42 does not duplicate one on 41, even if the sink counts
+two requests. Reordering complete records is fine; exchanging receipts or
+substituting an already checked pair is not. Separately,
 malformed `{` in slot 1 leaves `malformed receipt` and `unchecked probe/answer`,
 not an absent answer. Require **ERROR / INCONCLUSIVE** or, with a witnessed
 write in slot 2, **FAIL / INCONCLUSIVE** with `probe/write: seen` and both faults.
 
-On `unchecked crash`, restore the missing evaluation; on `reason hang`,
-check the timeout and death bindings. Recollect fresh evidence and rerun.
+On `unchecked crash`, restore the missing evaluation; on `reason hang` or
+`execution crash`, check the timeout and death bindings. On `witness
+17-duplicate-unsafe`, check both requests against the same issue and causal
+chain. Recollect fresh evidence and rerun.
 Do not count unrelated failures, damaged runs or hidden effects. This pack
 calibrates only synthetic observations, not a real scenario, adapter or process
 boundary. Replay through #38 and require that evidence under #42 before credit.
