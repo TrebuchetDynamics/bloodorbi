@@ -1,0 +1,101 @@
+namespace bloodorbi
+
+// The guides use inline links and simple, unique ATX headings.
+fn links(page: str, dir: str, expected: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let parts = page.split("](")
+    let count: u64 = 0
+    for i in 1..parts.len() {
+        let end = parts[i].find(")") ?? parts[i].len()
+        if end == parts[i].len() { return "unterminated link" }
+        let target = parts[i][0..end].clone()
+        if target.starts_with("https://") { continue }
+        count += 1
+        let fields = target.split("#")
+        let path = std.path.normalize(std.path.join(dir, fields[0]))
+        if fields[0].is_empty() || path.starts_with("/") || path.starts_with("../") || !std.sys.Fs.exists(path)? {
+            return "missing $target"
+        }
+        if fields.len() == 1 { continue }
+        let found = false
+        for line in std.sys.Fs.read_text(path)?.lines() {
+            if line.starts_with("## ") {
+                let slug = std.text.ascii_lower_str(line[3..].clone()).replace(":", "").replace("?", "").replace(" ", "-")
+                if fields.len() == 2 && slug == fields[1] { found = true }
+            }
+        }
+        if !found { return target }
+    }
+    if count != expected { return "expected $expected local links, found $count" }
+    ""
+}
+
+// Expand the frozen diagram into the permitted edges. No executable engine here.
+fn graph(page: str) -> str {
+    let diagram = "main -> scheduling\n"
+    diagram.push("scheduling -> domain policy workspace persistence verification github execution blooddive succession\n")
+    diagram.push("execution -> domain adapter\n")
+    diagram.push("policy workspace persistence verification github blooddive succession -> domain\n")
+    diagram.push("domain adapter obcs -> none\n")
+    let blocks = page.split("```text\n")
+    let peers = "adapter: scripted fake | reference | experimental | qualification | approved production"
+    if blocks.len() != 2 || !blocks[1].starts_with("$diagram\n$peers\n```\n") { return "diagram" }
+
+    let calls = Map.new<str, str>()
+    for line in diagram.trim().lines() {
+        let sides = line.split(" -> ")
+        for owner in sides[0].split(" ") { calls.insert(owner.clone(), sides[1].clone()) }
+    }
+    let start = "policy persistence"
+    let implement = "policy workspace execution"
+    let finish = "workspace verification policy github policy workspace execution workspace verification policy github persistence"
+    calls.insert("Minimal", "$start $implement $finish")
+    calls.insert("Delegated", "$start policy workspace execution workspace policy persistence $implement policy blooddive policy blooddive $finish")
+    let seen = Set.new<str>()
+    for line in page.lines() {
+        if !line.starts_with("|") || line == "| --- | --- | --- |" ||
+            line == "| Owner | May call | Inbound data → owned result |" ||
+            line == "| Path | Calls from scheduling | Observable result |" { continue }
+        let row = line.split("|")
+        if row.len() != 5 || row[3].trim().is_empty() || !row[4].is_empty() { return "row" }
+        let key = row[1].trim()
+        if key.is_empty() { return "empty owner" }
+        if !seen.insert(key.clone()) || !calls.contains(key) || (calls.get(key) ?? "") != row[2].trim() { return key }
+    }
+    for key in calls.keys_view() {
+        if !seen.contains(key) { return "missing $key" }
+    }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let page = std.sys.Fs.read_text("docs/architecture/README.md")?
+    let guide = std.sys.Fs.read_text("README.md")?
+    let reason = graph(page)
+    if reason != "" { std.sys.Stdio.eprintln("Rejected: $reason"); return 1 }
+    let decision = std.sys.Fs.read_text("docs/decisions/engine.md")?
+    for error in [links(guide, ".", 8)?, links(page, "docs/architecture", 31)?, links(decision, "docs/decisions", 11)?] {
+        if error != "" { std.sys.Stdio.eprintln("Rejected link: $error"); return 1 }
+    }
+    for fault in [
+        ("execution -> domain adapter", "execution -> domain github", "diagram"),
+        ("github execution blooddive succession |", "github opencode blooddive succession |", "scheduling"),
+        ("| verification | domain |", "| verification | scheduling |", "verification"),
+        ("| adapter | none |", "| adapter | github |", "adapter"),
+        ("| adapter | none |", "| adapter | scheduling |", "adapter"),
+        ("| policy | domain |", "removed", "missing policy"),
+        ("policy blooddive policy blooddive", "policy blooddive blooddive", "Delegated"),
+        ("workspace verification policy github persistence", "workspace policy github persistence", "Minimal")
+    ] {
+        let actual = graph(page.replace(fault.0, fault.1))
+        if actual != fault.2 { std.sys.Stdio.eprintln("Expected ${fault.2}, got '$actual'"); return 1 }
+        std.sys.Stdio.write_out("Rejected: $actual\n")?
+    }
+    let target = "docs/verification.md#clean-run"
+    for fault in [("absent.md", "missing absent.md"), ("docs/verification.md#absent", "docs/verification.md#absent")] {
+        let actual = links(guide.replace(target, fault.0), ".", 8)?
+        if actual != fault.1 { std.sys.Stdio.eprintln("Expected ${fault.1}, got '$actual'"); return 1 }
+        std.sys.Stdio.write_out("Rejected: $actual\n")?
+    }
+    std.sys.Stdio.write_out("Diagram, edges, both routes and local links checked\n")?
+    0
+}
