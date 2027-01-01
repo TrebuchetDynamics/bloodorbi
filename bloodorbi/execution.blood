@@ -182,18 +182,23 @@ priv fn has_fact(r: Recording, op: u64, fact: EngineFact) -> bool {
 
 // Before creation the same assignment may lack scope/session IDs. Never
 // accept that shorter key after allocation or substitute a different scope.
-priv fn owns(r: Recording, k: EngineKey) -> bool {
-    if k == r.current { return true }
-    if k.session != .NotCreated || k.native_session != .NotCreated { return false }
-    if k.scope != .NotCreated && k.scope != r.current.scope { return false }
-    let early = EngineKey { scope: k.scope, session: .NotCreated, native_session: .NotCreated, ..r.current.clone() }
-    if k != early { return false }
+priv fn ownership(r: Recording, k: EngineKey) -> Delivery {
+    if k == r.current { return .Normalized }
+    // A different lease or allocated ID is stale. Absent identity on the
+    // current assignment cannot prove that a frame belongs to someone else.
+    let expected = EngineKey { scope: k.scope, session: k.session, native_session: k.native_session, ..r.current.clone() }
+    if k != expected { return .Stale }
+    for pair in [(k.scope, r.current.scope), (k.session, r.current.session), (k.native_session, r.current.native_session)] {
+        if pair.0 is .Id(n) && n != 0 && pair.0 != pair.1 { return .Stale }
+    }
+    if k.session != .NotCreated || k.native_session != .NotCreated { return .Gap }
+    if k.scope != .NotCreated && k.scope != r.current.scope { return .Gap }
     for e in r.events {
         if e.delivery != .Normalized { continue }
-        if e.capture.key.session != .NotCreated { return false }
-        if k.scope == .NotCreated && e.capture.key.scope != .NotCreated { return false }
+        if e.capture.key.session != .NotCreated { return .Stale }
+        if k.scope == .NotCreated && e.capture.key.scope != .NotCreated { return .Stale }
     }
-    true
+    .Normalized
 }
 
 priv fn same_record(c: Capture, p: Capture) -> bool {
@@ -204,14 +209,16 @@ priv fn same_record(c: Capture, p: Capture) -> bool {
 
 priv fn classify(r: Recording, e: Observation) -> Delivery {
     let c = e.capture
-    if !owns(r, c.key) { return .Stale }
+    let owner = ownership(r, c.key)
+    if owner != .Normalized { return owner }
     if !valid_key(r.current) || c.handle == 0 || c.operation == 0 || c.channel == 0 { return .Bad }
     let dropped = e.fact is .Invalid(.Oversize) | .Invalid(.Truncated)
     let last: Option<u64> = .None
     let elapsed: u64 = 0
     let exited = false
+    let duplicate = false
     for prior in r.events {
-        if prior.delivery is .Stale | .Duplicate { continue }
+        if prior.delivery == .Stale { continue }
         let p = prior.capture
         if prior.delivery == .Normalized {
             elapsed = p.monotonic_ns
@@ -224,10 +231,15 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
             if !dropped && c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
                 c.truncated == p.truncated && e.bytes == prior.bytes &&
                 c.parents == p.parents && c.native_sequence == p.native_sequence && c.checkpoint == p.checkpoint &&
-                c.synthesized == p.synthesized && c.shape == p.shape && e.digest == prior.digest { return .Duplicate }
+                c.synthesized == p.synthesized && c.shape == p.shape && e.digest == prior.digest {
+                // A replay can add a handle, but cannot rebind another one.
+                duplicate = true
+                continue
+            }
             return .Conflict
         }
     }
+    if duplicate { return .Duplicate }
     if dropped { return .Dropped }
     for id in [c.event_id, c.request_id] {
         if !(id is .Id(_) | .NoId) || id == .Id(0) { return .Gap }
@@ -241,6 +253,20 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
         if n == std.u64.MAX || next != n + 1 { return .Gap }
     }
     lifecycle(r, c, e.fact, exited)
+}
+
+// A validated pair is also a causal edge, even if the native stop omits it.
+priv fn paired(before: EngineFact, after: EngineFact) -> bool {
+    match before {
+        .Started | .Ack => after is .Started | .Ack | .Terminal(_),
+        .ToolRequest => after == .ToolStart,
+        .ToolStart => after is .ToolResult | .ToolFailure,
+        .ModelRequest => after is .ModelStop | .Waiting | .Streaming,
+        .CancelRequest => after == .CancelConfirmed,
+        .EffectRequired => after == .EffectVerified,
+        .PermissionRequest => after == .Granted,
+        _ => false
+    }
 }
 
 priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> Delivery {
@@ -291,21 +317,11 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     // native requests within each pair, never against the other activity.
     for prior in r.events {
         let p = prior.capture
-        if prior.delivery != .Normalized || p.operation != op { continue }
+        if prior.delivery != .Normalized || p.operation != op || !paired(prior.fact, fact) { continue }
+        if p.request_id != c.request_id { return .Gap }
         // These receipts may cross producers, but not request boundaries.
-        if (prior.fact == .CancelRequest && fact == .CancelConfirmed) ||
-            (prior.fact == .EffectRequired && fact == .EffectVerified) ||
-            (prior.fact == .PermissionRequest && fact == .Granted) {
-            if p.request_id != c.request_id { return .Gap }
-        }
-        let paired = match prior.fact {
-            .Started | .Ack => fact is .Started | .Ack | .Terminal(_),
-            .ToolRequest => fact == .ToolStart,
-            .ToolStart => fact is .ToolResult | .ToolFailure,
-            .ModelRequest => fact is .ModelStop | .Waiting | .Streaming,
-            _ => false
-        }
-        if paired && (p.source != c.source || p.channel != c.channel || p.request_id != c.request_id) { return .Gap }
+        if prior.fact is .CancelRequest | .EffectRequired | .PermissionRequest { continue }
+        if p.source != c.source || p.channel != c.channel { return .Gap }
     }
     .Normalized
 }
@@ -342,8 +358,8 @@ priv fn outstanding(r: Recording, op: u64) -> bool {
         (has_fact(r, op, .ModelRequest) && !has_fact(r, op, .ModelStop))
 }
 
-// Parents are validated earlier journal positions. Walk backwards once so a
-// chain of dependencies cannot omit a required write or pull in unrelated work.
+// Walk backwards through earlier journal positions. Follow only explicit
+// parents and validated pairs outside the terminal's own operation.
 priv fn terminal_outstanding(r: Recording, c: Capture) -> bool {
     if outstanding(r, c.operation) { return true }
     let ancestors = Set.new<u64>()
@@ -354,6 +370,11 @@ priv fn terminal_outstanding(r: Recording, c: Capture) -> bool {
         if p.capture.operation != c.operation {
             if !ancestors.contains(p.sequence) { continue }
             if outstanding(r, p.capture.operation) { return true }
+            for j in 0..(p.sequence - 1) {
+                let earlier = r.events[j]
+                if earlier.delivery == .Normalized && earlier.capture.operation == p.capture.operation &&
+                    paired(earlier.fact, p.fact) { ancestors.insert(earlier.sequence) }
+            }
         }
         for parent in p.capture.parents { ancestors.insert(parent) }
     }
@@ -479,7 +500,7 @@ priv fn disputed(r: Recording, op: u64) -> bool {
     for p in r.events {
         if p.capture.operation != op { continue }
         if p.delivery == .Conflict { return true }
-        if p.delivery != .Normalized { continue }
+        if !(p.delivery is .Normalized | .Duplicate) { continue }
         for i in p.sequence..r.events.len() {
             let e = r.events[i]
             if e.delivery == .Conflict && same_record(e.capture, p.capture) { return true }

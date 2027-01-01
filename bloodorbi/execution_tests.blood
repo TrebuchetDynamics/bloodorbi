@@ -544,3 +544,65 @@ test "execution: conflicting checkpoint claim and fresh creation are not continu
     emit(mut fresh, receipt(3, .Observer), "continued")
     assert recovery(fresh, 1) == .Unverified
 }
+
+test "execution: validated activity pairs carry dependencies even without an explicit start parent" {
+    for pair in [("tool-start", "tool-result"), ("model-request", "model-stop")] {
+        for link in [0u64, 2, 3] {
+            let r = Recording { current: assignment() }
+            emit(mut r, receipt(1, .Engine), "ack")
+            emit(mut r, Capture { operation: 2, ..receipt(2, .Controller) }, "effect-required")
+            emit(mut r, Capture { operation: 3, parents: if link == 0 { [] } else { [2] }, ..receipt(3, .Engine) }, pair.0)
+            emit(mut r, Capture { operation: 3, parents: if link == 3 { [3] } else { [] }, ..receipt(4, .Engine) }, pair.1)
+            emit(mut r, Capture { parents: [4], ..receipt(5, .Engine) }, "terminal")
+            emit(mut r, Capture { operation: 2, ..receipt(6, .Observer) }, "effect-verified")
+            emit(mut r, receipt(7, .Supervisor), "exit:0")
+            emit(mut r, receipt(8, .Supervisor), "cleanup")
+            assert frame_counts(r, .Cli).normalized == 8
+            if link == 0 {
+                assert r.events[4].failure == .None && evidence_gap(r) == .None
+            } else {
+                assert r.events[4].failure == .Some(.UnknownOutcome) && evidence_gap(r) == .Some(.UnknownOutcome)
+            }
+        }
+    }
+}
+
+test "execution: a missing expected session is a gap unless ownership is demonstrably foreign" {
+    let k = EngineKey { native_session: .Id(50), ..assignment() }
+    for key in [EngineKey { native_session: .Missing, ..k.clone() }, EngineKey { native_session: .NoId, ..k.clone() },
+                EngineKey { session: .Missing, ..k.clone() }, EngineKey { scope: .Missing, ..k.clone() },
+                EngineKey { lease: 99, native_session: .Missing, ..k.clone() }] {
+        let r = Recording { current: k.clone() }
+        emit(mut r, Capture { key: k.clone(), ..receipt(1, .Engine) }, "ack")
+        emit(mut r, Capture { key: key.clone(), ..receipt(2, .Engine) }, "unknown-outcome")
+        emit(mut r, Capture { key: k.clone(), ..receipt(3, .Engine) }, "terminal")
+        emit(mut r, Capture { key: k.clone(), ..receipt(4, .Supervisor) }, "exit:0")
+        emit(mut r, Capture { key: k.clone(), ..receipt(5, .Supervisor) }, "cleanup")
+        assert r.events[1].fact == .Failure(.UnknownOutcome) && frame_counts(r, .Cli).normalized == 4
+        if key.lease != k.lease {
+            assert r.events[1].delivery == .Stale && evidence_gap(r) == .None
+        } else {
+            assert r.events[1].delivery == .Gap && evidence_gap(r) == .Some(.Partial)
+        }
+    }
+}
+
+test "execution: duplicate handles remain bound and conflicts outrank other matching identifiers" {
+    let r = Recording { current: assignment() }
+    let u = receipt(1, .Engine)
+    emit(mut r, u, "usage:9")
+    emit(mut r, Capture { handle: 2, ..u.clone() }, "usage:9")
+    emit(mut r, Capture { handle: 2, ..receipt(3, .Engine) }, "usage:7")
+    assert r.events[1].delivery == .Duplicate && r.events[2].delivery == .Conflict
+    assert count_fact(r, .Usage(9)) == 1 && count_fact(r, .Usage(7)) == 0
+    emit(mut r, receipt(4, .Engine), "usage:5")
+    emit(mut r, Capture { handle: 4, ..u.clone() }, "usage:9")
+    assert r.events[4].delivery == .Conflict && frame_counts(r, .Cli).bad == 2
+    let broker = Recording { current: assignment() }
+    emit(mut broker, receipt(1, .Broker), "submitted")
+    emit(mut broker, reply(2, 1), "usable")
+    emit(mut broker, Capture { handle: 3, ..reply(2, 1) }, "usable")
+    assert observed_authority(broker, 1) == .Usable
+    emit(mut broker, Capture { operation: 2, handle: 3, ..reply(4, 1) }, "rejected")
+    assert broker.events[3].delivery == .Conflict && observed_authority(broker, 1) == .Unresolved
+}
