@@ -1,11 +1,11 @@
 namespace bloodorbi.obcs
 
-// Independent planning key and priority, not derived from the catalog or a count.
-priv const EXPECTED: str = "A1C A2M A3C A4M B1C B2C B3C B4M C1C C2C C3M C4M C5F D1C D2C D3C E1M E2C E3C E4F F1C F2C F3C G1C G2C G3C G4C G5C G6C H1C H2C H3C H4C I1C I2C I3M I4C J1C J2C J3C J4C J5F K1C K2C K3C L1C L2C L3C L4C L5M L6F M1C M2C M3C M4C N1C N2C N3C N4C N5F O1C O2C O3F O4M P1C P2C P3C P4C P5F"
+// Independent ordered ID, priority and planning issue from #553.
+priv const EXPECTED: str = "A1C#46 A2M#35 A3C#46 A4M#46 B1C#47 B2C#47 B3C#48 B4M#48 C1C#49 C2C#49 C3M#50 C4M#50 C5F#50 D1C#51 D2C#52 D3C#51 E1M#53 E2C#53 E3C#54 E4F#53 F1C#55 F2C#55 F3C#56 G1C#57 G2C#57 G3C#58 G4C#58 G5C#59 G6C#57 H1C#60 H2C#60 H3C#61 H4C#60 I1C#62 I2C#62 I3M#63 I4C#63 J1C#64 J2C#65 J3C#66 J4C#65 J5F#66 K1C#67 K2C#67 K3C#68 L1C#69 L2C#69 L3C#70 L4C#70 L5M#71 L6F#71 M1C#72 M2C#72 M3C#73 M4C#59 N1C#74 N2C#74 N3C#75 N4C#75 N5F#74 O1C#76 O2C#76 O3F#77 O4M#32 P1C#78 P2C#32 P3C#79 P4C#79 P5F#79"
 
 priv fn keys(rows: Vec<Row>) -> str {
     let names = Vec.new<str>()
-    for row in rows { names.push("${row.id}${row.priority}") }
+    for row in rows { names.push("${row.id}${row.priority}${row.owner}") }
     std.text.join(names, " ")
 }
 
@@ -19,6 +19,10 @@ test "exact A through P planning baseline including uncovered G6" {
     }
     assert rows[28].id == "G6" && rows[28].intent == "INTENTIONALLY INCOMPATIBLE"
     assert rows[28].owner == "#57" && rows[28].title.contains("hidden Pi")
+    let swapped = rows.clone()
+    swapped[13].owner = rows[14].owner.clone() // D1
+    swapped[14].owner = rows[13].owner.clone() // D2
+    assert swapped.len() == 69 && keys(swapped) != EXPECTED
     rows[28] = rows[27].clone()
     assert rows.len() == 69 && keys(rows) != EXPECTED
 }
