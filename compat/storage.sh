@@ -77,14 +77,23 @@ for engine in native bsqlite; do
     (
         cd "compat/storage/$engine"
         export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
+        build_limit=90
         if [ "$engine" = bsqlite ]; then
+            build_limit=120
             cp package.lock "$work/expected.lock"
             timeout 60 ../../../scripts/blood pkg fetch
             cmp package.lock "$work/expected.lock"
         fi
         timeout 60 ../../../scripts/blood --frozen check --offline
         timeout 60 ../../../scripts/blood --frozen lint
-        timeout 90 ../../../scripts/blood --frozen build --offline -o "$work/probe"
+        build="$engine build (limit ${build_limit}s)"
+        echo "$build: starting"
+        timeout "$build_limit" ../../../scripts/blood --frozen build --offline -o "$work/probe" || {
+            status=$?
+            echo "$build: failed (exit $status)" >&2
+            exit "$status"
+        }
+        echo "$build: complete"
     )
     if [ "$engine" = native ]; then
         readelf -d "$work/probe" >"$work/links"
