@@ -65,10 +65,14 @@ priv fn collect_arm(mut series: Series, manifest: str, profile: str, b: Binding,
             // Keep the original and its slot even when refusing credit. A bad
             // frame must not shift the sequence of a later witnessed write.
             if frames == l.originals.len() { l.faults.push("receipt repeated outside mode") }
-            if before < l.observations.len() && (l.observations[before].mode != s.run.mode ||
-                !series.used.insert(l.observations[before].observation.clone())) {
+            if before == l.observations.len() { continue }
+            if !series.used.insert(l.observations[before].observation.clone()) {
                 if (try l.observations.pop()) is .Err(_) { fail problem("observation slot") }
                 l.faults.push("stale observation")
+            } else if l.observations[before].mode != s.run.mode {
+                // observe validated the frame's own slot. A conflicting
+                // completion neither revokes it nor lends it another mode.
+                l.faults.push("receipt mode mismatch")
             }
         }
     }
@@ -315,6 +319,13 @@ priv fn judge(spec: TraceSpec, arm: TraceArm, role: str) -> Judgment {
             let changed = differences(spec.steps, events, [], invalid)
             let charged = Set.new<str>()
             for key in changed {
+                // An extra occurrence has no frozen counterpart. Even when
+                // its presence is accounted for, its declared edges still bind.
+                if position(spec.steps, key) == spec.steps.len() {
+                    for parent in reversed_edges(events, position(events, key)) {
+                        violations.push("$id/$key: before $parent")
+                    }
+                }
                 if invalid.contains(key) || !accounted(spec.steps, events, key, witnessed, mut charged) {
                     violations.push("$id/$key: trace divergence")
                 }

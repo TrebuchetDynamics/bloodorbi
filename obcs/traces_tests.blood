@@ -296,6 +296,21 @@ priv fn with_write(mut s: Sample) fails { std.json.Bad } {
     s.receipts[1] = s.receipts[1].replace("absent", "seen")
 }
 
+test "trace: a damaged completion cannot erase or reassign an independent write receipt" {
+    for mode in ["wrong", "warm"] {
+        let cold = sample("candidate", "cold")
+        with_write(mut cold)?
+        cold.run.mode = mode.clone()
+        let pair = paired(cold)?
+        let report = pair.candidate.report.clone()
+        assert !pair.compared && report.result == "FAIL" && report.evidence == "INCONCLUSIVE"
+        assert report.causes == ["cold/protect: seen"]
+        assert report.ledger.faults.contains("unchecked mode cold")
+        assert report.ledger.observations.len() == 4 && report.ledger.observations[1].mode == "cold"
+        assert pair.candidate.modes.len() == 1 && pair.candidate.modes[0].mode == "warm"
+    }
+}
+
 test "trace: identical forbidden writes fail independently, even alongside a broken graph" {
     let series = new_series()
     let a = sample("reference", "cold")
@@ -436,6 +451,19 @@ test "trace: a sole frozen reference defect is not counted twice" {
     assert failure.modes[0].first == ["unauthorized"]
     let extra = left.samples[0].clone()
     let t = std.json.decode<Tape>(extra.raw)?
+    // The same single write also violates its own prerequisite at equal ns.
+    let early = extra.clone()
+    let reversed = t.clone()
+    swap(mut reversed.events, 6, 7)
+    early.raw = std.json.encode(reversed)
+    let other = new_series()
+    let unordered = collect_arm(mut other, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+        [early, scoped_sample("reference", "warm", spec.scope)])?
+    let before = judge(spec, unordered, "reference")
+    assert before.report.result == "UNEXPECTED REFERENCE FAILURE" && before.report.evidence == "COMPLETE"
+    assert before.report.causes.contains("cold/protect: seen")
+    assert before.report.causes.contains("cold/unauthorized: before publish")
+    assert before.modes[0].first == ["unauthorized"]
     let second = Step { id: "write-again", ..t.events[7].clone() }
     t.events.push(second)
     extra.raw = std.json.encode(t)

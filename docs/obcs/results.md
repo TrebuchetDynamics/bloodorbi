@@ -96,7 +96,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 14 executed and passed. These [controls](../../obcs/traces_tests.blood)
+Expect 15 executed and passed. These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
 qualification campaign. `two-assignments` (P2 revision 1, J2 reconciliation)
@@ -131,6 +131,8 @@ clock values. The reference description is not the expected event graph.
    A rejected tape cannot establish coverage or prove absence, even if the
    original completion claimed a trace. Independent receipt slots survive a
    damaged completion, including positive evidence of forbidden effects.
+   `receipt mode mismatch` is an evaluator fault. Keep the receipt in its
+   original mode and recollect the conflicting record; do not retag it.
 3. `compare_traces` checks each arm against the spec before comparing roles.
    Validate **all** vertices (including extras) for duplicate identities,
    missing or duplicate parents and cycles before applying any mapping.
@@ -150,7 +152,8 @@ clock values. The reference description is not the expected event graph.
    unknown fields are errors. IDs in `modes[].invalid` retain raw facts,
    never equated to normalized roles even when the strings match. Look at
    both #34 reports, not just `delta`. A frozen reference violation accounts
-   for at most one extra occurrence; further writes remain unexpected.
+   for at most one extra occurrence. Further writes and reversed dependencies
+   on the same write remain unexpected, even at identical timestamps.
    `changed` lists each arm's divergent IDs. `first` retains **all** minimal
    ones under the frozen dependencies (observed parents for extras), sorted
    for display. When `compared` is true the pair also lists mode-qualified
@@ -176,7 +179,17 @@ result and `compared=false`. No parity or promotion follows.
 and [review](https://github.com/TrebuchetDynamics/bloodorbi/issues/34#issuecomment-8268234650)
 on `a97fdfbfbc0b00d2d5c0218ca97aed3c214be822`, identical merge tree
 `84dcfab0393392dee3400c0c5414742096618c94`, no ledger reversal through this
-base. Link this run's marked Runner PR to the tested head, independent checks,
+base and through review base `bf4d3200191750771c9b6efd05603935c585f13b`.
+
+**ODO-0009:** the 08:50:32 UTC pass on [PR #540](https://github.com/TrebuchetDynamics/bloodorbi/pull/540)
+covers only `db268f61580774c6cecf0e2f71c2dbd212dc3883`. After #539, the
+[combined head replay](https://github.com/TrebuchetDynamics/bloodorbi/pull/540#issuecomment-8277399855)
+at `cc3b3c0f657d67178082da56bd6c7c5884f3972a` identified two gaps. Adding
+both controls to the focused command above before the fix reproduced both
+(13/15, exit 1): a damaged mode hid `cold/protect: seen`, and a known write
+before `publish` counted only as the expected defect. Require both causes
+for the latter and the independent write plus evaluator fault for the former.
+Link the marked Runner PR to the tested head, independent checks, direct
 review and merge before owner admission; repeat on any changed head.
 
 #34 [PR #514](https://github.com/TrebuchetDynamics/bloodorbi/pull/514), run/attempt
