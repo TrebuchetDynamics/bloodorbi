@@ -1,0 +1,10 @@
+Package {
+    name: "bsqlite-probe"
+    entry: "bloodorbi.storage.main"
+    caps: [.Env, .Clock, .Fs, .Random, .Stdio]
+    deps: [Dep {
+        name: "bsqlite"
+        source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "c3b7430d145ebedb7248e0b92a86780d14c8c211", path: "pkg/bsqlite" }
+        caps: [.Clock, .Fs, .Random, .Stdio]
+    }]
+}

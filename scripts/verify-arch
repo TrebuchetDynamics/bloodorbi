@@ -13,7 +13,7 @@ git archive --output="$archive" "$head"
 # shellcheck disable=SC2016
 timeout 840 docker run --rm --init -i --platform linux/amd64 "$image" sh -ec '
     echo "Server = https://archive.archlinux.org/repos/2026/12/27/\$repo/os/\$arch" >/etc/pacman.d/mirrorlist
-    timeout 600 pacman -Syu --needed --noconfirm binutils clang lld file diffutils strace </dev/null
+    timeout 600 pacman -Syu --needed --noconfirm binutils clang lld file diffutils strace git sqlite </dev/null
     exec setpriv --reuid=1000 --regid=1000 --clear-groups --bounding-set=-all --no-new-privs sh -ec "$1"
 ' sh '
     cat /etc/os-release
@@ -36,4 +36,6 @@ timeout 840 docker run --rm --init -i --platform linux/amd64 "$image" sh -ec '
     timeout 180 scripts/smoke
     timeout 300 scripts/verify
     timeout 300 sh scripts/verify-obcs
+    pacman -Q sqlite
+    timeout 240 sh compat/storage.sh
 ' <"$archive"

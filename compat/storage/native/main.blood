@@ -1,0 +1,109 @@
+namespace bloodorbi.storage
+
+// Linux x86-64 only. The two pointer-out parameters write one pointer-sized
+// slot each. SQL and schema names are static C strings; no retained buffers.
+extern service SQLite {
+    fn version() -> std.ffi.CStr = "sqlite3_libversion"
+    fn source() -> std.ffi.CStr = "sqlite3_sourceid"
+    fn option(index: i32) -> Option<std.ffi.CStr> = "sqlite3_compileoption_get"
+    fn open(path: std.ffi.CStr, mut db: u64) -> i32 = "sqlite3_open"
+    fn close(db: u64) -> i32 = "sqlite3_close"
+    fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn prepare(db: u64, sql: std.ffi.CStr, len: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2"
+    fn bind(stmt: u64, slot: i32, value: i32) -> i32 = "sqlite3_bind_int"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    fn error_code(db: u64) -> i32 = "sqlite3_extended_errcode"
+    fn flush(db: u64) -> i32 = "sqlite3_db_cacheflush"
+    fn backup(dst: u64, dst_name: std.ffi.CStr, src: u64, src_name: std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    fn copy(handle: u64, pages: i32) -> i32 = "sqlite3_backup_step"
+    fn finish(handle: u64) -> i32 = "sqlite3_backup_finish"
+}
+
+priv fn open(path: std.ffi.CStr) -> u64 needs { SQLite } {
+    let db = 0u64
+    let rc = SQLite.open(path, mut db)
+    if rc != 0 && db != 0 { assert SQLite.close(db) == 0 }
+    assert rc == 0 && db != 0
+    db
+}
+
+priv fn run(db: u64, sql: std.ffi.CStr, value: Option<i32>, expected: i32) needs { SQLite } {
+    let stmt = 0u64
+    assert SQLite.prepare(db, sql, -1, mut stmt, 0) == 0 && stmt != 0
+    if value is .Some(id) { assert SQLite.bind(stmt, 1, id) == 0 }
+    let rc = SQLite.step(stmt)
+    let code = SQLite.error_code(db)
+    let final = SQLite.finalize(stmt)
+    if expected == 0 {
+        assert rc == 101 && final == 0 // SQLITE_DONE, SQLITE_OK
+    } else {
+        assert code == expected && rc == (expected & 255) && final == rc
+    }
+}
+
+priv fn exec(db: u64, sql: std.ffi.CStr) needs { SQLite } {
+    run(db, sql, .None, 0)
+}
+
+priv fn insert(db: u64, id: i32) needs { SQLite } {
+    run(db, c"INSERT INTO owner VALUES (?1)", .Some(id), 0)
+    run(db, c"INSERT INTO evidence VALUES (?1, ?1)", .Some(id), 0)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { SQLite } {
+        let mode = std.sys.Env.arg(0)
+        if mode == .Some("info") {
+            std.sys.Stdio.write_out("libsqlite3 ${SQLite.version().to_str()?} ${SQLite.source().to_str()?}\n")?
+            for i in 0..256 {
+                let .Some(option) = SQLite.option(i.to_i32()) else { return }
+                std.sys.Stdio.write_out("${option.to_str()?}\n")?
+            }
+            assert false
+        }
+        let db = open(c"state.db")
+        assert SQLite.busy_timeout(db, 100) == 0
+        if mode == .Some("contend") {
+            let start = std.sys.Clock.now()
+            run(db, c"BEGIN IMMEDIATE", .None, 5)
+            let ns = std.sys.Clock.now() - start
+            std.sys.Stdio.write_out("SQLITE_BUSY=5 after $ns ns\n")?
+            assert ns >= 90_000_000 && ns < 2_000_000_000
+        } else if mode == .Some("backup") {
+            let dst = open(c"backup.db")
+            let handle = SQLite.backup(dst, c"main", db, c"main")
+            assert handle != 0
+            let rc = SQLite.copy(handle, -1)
+            assert SQLite.finish(handle) == 0 && rc == 101
+            assert SQLite.close(dst) == 0
+        } else {
+            exec(db, c"PRAGMA foreign_keys=ON")
+            exec(db, c"PRAGMA synchronous=EXTRA")
+            exec(db, c"BEGIN IMMEDIATE")
+            if mode == .Some("init") {
+                exec(db, c"CREATE TABLE owner(id INTEGER PRIMARY KEY)")
+                exec(db, c"CREATE TABLE evidence(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES owner)")
+                exec(db, c"PRAGMA user_version=1")
+                insert(db, 1)
+                exec(db, c"COMMIT")
+                exec(db, c"BEGIN IMMEDIATE")
+                insert(db, 9)
+                exec(db, c"ROLLBACK")
+                run(db, c"INSERT INTO owner VALUES (?1)", .Some(1), 1555)
+                run(db, c"INSERT INTO evidence VALUES (?1, ?1)", .Some(9), 787)
+                std.sys.Stdio.write_out("PRIMARYKEY=1555 FOREIGNKEY=787\n")?
+            } else {
+                exec(db, c"CREATE INDEX by_owner ON evidence(owner_id)")
+                exec(db, c"PRAGMA user_version=2")
+                insert(db, 2)
+                if mode == .Some("after") { exec(db, c"COMMIT") } else {
+                    assert mode == .Some("before") && SQLite.flush(db) == 0
+                }
+                std.sys.Stdio.write_out("ready\n")?
+                std.sys.Clock.sleep(std.time.millis(8000))
+            }
+        }
+        assert SQLite.close(db) == 0
+    }
+}
