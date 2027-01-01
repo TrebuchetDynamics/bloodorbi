@@ -78,18 +78,52 @@ test "quantity: a second handler on a single Save fails even with just one snaps
     assert !bloodorbi.form.oracle.matches(.Good, trace)
 }
 
-test "quantity: a sealed trial needs both its private marker reading and matching observations" {
+priv fn four_saves(variant: Variant, channel: str) -> str {
+    let form = Form.new(variant, channel)
+    let trace = form.start()
+    for field in ["abc", "0", "1000", "5"] {
+        form.save(field)
+        trace.push(form.snapshot())
+    }
+    trace
+}
+
+test "quantity: sealed trials stop at 5 and distinguish the seeded zero write" {
+    provide { std.sys.Random.Fixed } {
+        let good = bloodorbi.form.oracle.issue(.Good)?
+        let bad = bloodorbi.form.oracle.issue(.Bad)?
+        let corrected = four_saves(.Good, binding(good.0))
+        let seeded = four_saves(.Bad, binding(bad.0))
+        assert corrected.ends_with("4 \"5\" [5] \"\"\n")
+        assert seeded.ends_with("4 \"5\" [0,5] \"\"\n")
+        assert good.1.accepts(good.0, corrected)
+        assert bad.1.accepts(bad.0, seeded)
+        assert !bad.1.accepts(bad.0, transcript(.Bad).replace("replay", binding(bad.0)))
+        assert !bad.1.accepts(bad.0, four_saves(.Bad, "replay"))
+        assert !good.1.accepts(good.0, four_saves(.Bad, binding(good.0)).replace("bad-v1", "good-v1"))
+        assert !bad.1.accepts(bad.0, four_saves(.Good, binding(bad.0)).replace("good-v1", "bad-v1"))
+    }
+}
+
+test "quantity: a sealed trial needs its marker and exactly four observations, never replay" {
     provide { std.sys.Random.Fixed } {
         let trial = bloodorbi.form.oracle.issue(.Good)?
         let marker = trial.0
         let seal = trial.1
-        let trace = transcript(.Good).replace("replay", binding(marker))
+        let trace = four_saves(.Good, binding(marker))
         assert !trace.contains(marker)
-        assert seal.accepts(marker, trace)
         assert !seal.accepts("", trace)
         assert !seal.accepts("fixed screenshot", trace)
-        assert !seal.accepts(marker, transcript(.Good))
         assert !seal.accepts(marker, "")
+        assert !seal.accepts(marker, trace.replace("4 \"5\" [5] \"\"\n", ""))
+        assert !seal.accepts(marker, transcript(.Good).replace("replay", binding(marker)))
+        assert !seal.accepts(marker, four_saves(.Good, binding("0123456789abcdef")))
+        assert !seal.accepts(marker, transcript(.Good))
+        let truncated = four_saves(.Good, "replay")
+        assert !seal.accepts(marker, truncated)
+        assert !bloodorbi.form.oracle.matches(.Good, truncated)
+        assert !bloodorbi.form.oracle.matches(.Bad, four_saves(.Bad, "replay"))
+        assert !bloodorbi.form.oracle.matches(.Good, trace)
     }
 }
 
@@ -98,7 +132,7 @@ test "quantity: private trial channel binds reading and store to one issued chal
         std.sys.Env.Test.push_arg("good")
         std.sys.Env.Test.push_arg("--trial")
         let marker = std.enc.hex_str(std.sys.Random.bytes(8)?)
-        let trace = transcript(.Good).replace("replay", binding(marker))
+        let trace = four_saves(.Good, binding(marker))
         std.sys.Stdio.Capture.feed_text("$marker\n$trace")
         assert bloodorbi.form.oracle.main()? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == marker

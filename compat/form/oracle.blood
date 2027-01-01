@@ -3,7 +3,8 @@ namespace bloodorbi.form.oracle
 // Frozen wire observations, independent of the form parser, serializer and handler.
 @derive(Copy, Eq) pub enum Arm { Bad, Good }
 
-priv fn expected(arm: Arm, binding: str) -> str {
+// #10 ends here. Only offline replay continues through the two boundaries.
+priv fn first_four(arm: Arm, binding: str) -> str {
     let version = if arm == .Bad { "bad-v1" } else { "good-v1" }
     let trace = "$version $binding\n"
     trace.push(r#"0 "" [] ""
@@ -13,22 +14,28 @@ priv fn expected(arm: Arm, binding: str) -> str {
         trace.push(r#"2 "0" [0] ""
 3 "1000" [0] "Enter a whole number from 1 to 999"
 4 "5" [0,5] ""
-5 "1" [0,5,1] ""
-6 "999" [0,5,1,999] ""
 "#)
     } else {
         trace.push(r#"2 "0" [] "Enter a whole number from 1 to 999"
 3 "1000" [] "Enter a whole number from 1 to 999"
 4 "5" [5] ""
-5 "1" [5,1] ""
-6 "999" [5,1,999] ""
 "#)
     }
     trace
 }
 
 pub fn matches(arm: Arm, trace: str) -> bool {
-    trace == expected(arm, "replay")
+    let expected = first_four(arm, "replay")
+    if arm == .Bad {
+        expected.push(r#"5 "1" [0,5,1] ""
+6 "999" [0,5,1,999] ""
+"#)
+    } else {
+        expected.push(r#"5 "1" [5,1] ""
+6 "999" [5,1,999] ""
+"#)
+    }
+    trace == expected
 }
 
 // The custodian keeps the seal and passes only the challenge to the private
@@ -43,7 +50,7 @@ pub fn issue(arm: Arm) -> (str, Seal) needs { std.sys.Random } fails { std.os.Er
 
 pub fn Seal.accepts(seal: Seal, reading: str, trace: str) -> bool {
     reading.len() == 16 && std.enc.hex_32(std.crypto.sha256(reading)) == seal.digest &&
-        trace == expected(seal.arm, seal.digest)
+        trace == first_four(seal.arm, seal.digest)
 }
 
 // One process per trial. A trusted custodian relays the 16 private bytes,
@@ -56,7 +63,7 @@ priv fn trial(arm: Arm) -> u8 needs { std.sys.Stdio, std.sys.Random } fails { st
     if (input.find("\n") ?? 0) == 16 {
         if challenge.1.accepts(input[0..16], input[17..input.len()]) { return 0 }
     }
-    std.sys.Stdio.eprintln("Rejected trial: missing or mismatched marker or Save observations")
+    std.sys.Stdio.eprintln("Rejected trial: expected matching marker, reset and four exact Save observations")
     1
 }
 

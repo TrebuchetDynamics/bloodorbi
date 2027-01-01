@@ -220,13 +220,15 @@ git rev-parse HEAD HEAD:compat/form
 timeout 240 sh compat/form.sh
 ```
 
-Frozen source identities: tree `c0098ac337e183c8ed775aeea0b26b9f9e25c33e`
+Frozen source identities: tree `2507f7fa905de2520a89d5a2f29e8264bcc4e796`
 with [pinned Blood](../blood.pin), entries `bloodorbi.form.bad.main` (bad-v1)
 and `bloodorbi.form.good.main` (good-v1). Don't select by window appearance.
-The [check](../compat/form.sh) lints, runs [seven native tests](../compat/form/form_tests.blood),
+The [check](../compat/form.sh) lints, runs [eight native tests](../compat/form/form_tests.blood),
 builds both and `bloodorbi.form.oracle.main` offline, prints executable SHA-256s
-and removes its private directory on exit. It uses `--replay` only, with no
-display environment and a required empty network trace. For just the tests:
+and removes its private directory on exit. The binaries run `--replay` only,
+with no display environment and a required empty network trace. Native tests
+also exercise the sealed comparison using synthetic observations and captured
+stdio, without opening a window. For just the tests:
 
 ```sh
 (cd compat/form && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 90 ../../scripts/blood --frozen test --offline --engine native)
@@ -250,6 +252,13 @@ recalculation using the validator or a dispatch receipt.
 | 4 | `5` | `[5]` | `[0,5]` |
 | 5 | `1` | `[5,1]` | `[0,5,1]` |
 | 6 | `999` | `[5,1,999]` | `[0,5,1,999]` |
+
+**Offline replay requires all six Saves.** The sealed #10 trial instead requires
+reset and exactly the first four Saves (`abc`, `0`, `1000`, `5`), ending with
+`[5]` on good-v1 or `[0,5]` on the seeded bad-v1. The `1` and `999` boundary
+checks belong only to replay. Neither comparison accepts a prefix: a replay
+cut after `5` lacks both the boundaries for replay and the fresh marker binding
+for a trial. Never trim or relabel a stream.
 
 Only nonempty ASCII digits representing 1–999 save once and clear the error;
 bad-v1 deliberately also accepts zero. Rejection leaves the store unchanged,
@@ -284,7 +293,8 @@ these offline tests prove real focus, input, scrolling, unclipped text, fresh
 frames or observer independence. No screenshot is an oracle input.
 
 Join [#124](https://github.com/TrebuchetDynamics/bloodorbi/issues/124) run/attempt
-`7ff643d4` (base `159228c8fd354636aa8b9ef778db08af90de22fc`) to the Runner PR,
+`7ff643d4` (base `159228c8fd354636aa8b9ef778db08af90de22fc`) to
+[PR #550](https://github.com/TrebuchetDynamics/bloodorbi/pull/550),
 exact tested head, executable hashes, negative controls and cleanup. Require
 both independent PR checks and review on the final head, confirmed merge and no
 later reversal. Hold dependents; no visual qualification or release by closure.
