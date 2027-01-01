@@ -42,8 +42,9 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 75 native tests passed (eight reader, six registry, 15 result ledger,
-eight BEQP, 23 causal trace, 15 fixture; none skipped or refused), deliberate process refusals for a missing prior,
+findings, 90 native tests passed (eight reader, six registry, 15 result ledger,
+eight BEQP, 23 causal trace, 15 fixture, 15 [measurement](research/measurement-format.md);
+none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
 `OBCS reader smoke passed`. The inventory smoke checks 69 empty-set gaps,
 67 gaps with two synthetic bindings and rejection of missing, linked, swapped,
@@ -70,6 +71,10 @@ To run only the native suite vectors after bootstrap:
 ```sh
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native)
 ```
+
+For the 15 measurement tests alone, including the three fixed JSON inputs,
+run the [exact-byte replay and digest check](research/measurement-format.md#replay-the-chain).
+These are pre-suite contract checks, not BO10X results.
 
 ## Replay engine observations
 
