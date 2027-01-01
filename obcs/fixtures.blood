@@ -21,6 +21,7 @@ priv fn fixture_gate(mode: str, g: MockGuard) -> str {
     if !g.network_denied { return "network_unconfirmed" }
     let .Some(start) = g.origin else { return "clock_unavailable" }
     let .Some(ready) = g.ready else { return "clock_unavailable" }
+    if start == 0 || ready == 0 { return "clock_unavailable" }
     let b = g.limits.clone()
     for bound in [b.memory, b.tasks, b.cpu, b.period, b.disk, b.stdout, b.stderr, b.total,
         b.work, b.reserve, b.expiry, b.outer] {
@@ -50,7 +51,7 @@ priv struct Census {
 
 @derive(std.Json)
 priv struct Watch {
-    scope: str, guard: MockGuard, work_end: u64, cutoff: u64, last: u64,
+    scope: str, enrolled: str, guard: MockGuard, work_end: u64, cutoff: u64, last: u64,
     state: str, outstanding: str, failure: str, incident: str, samples: Vec<Census>, streams: Vec<PipeBytes>
 }
 
@@ -58,7 +59,7 @@ priv fn watch(scope: str, g: MockGuard) -> Watch fails { Invalid } {
     let reason = fixture_gate("offline", g)
     if !reason.is_empty() { fail problem(reason) }
     let work_end = (g.origin ?? 0) + (g.limits.work ?? 0)
-    Watch { scope: scope.clone(), guard: g.clone(), work_end, cutoff: work_end + (g.limits.reserve ?? 0),
+    Watch { scope: scope.clone(), enrolled: "$scope/leader", guard: g.clone(), work_end, cutoff: work_end + (g.limits.reserve ?? 0),
         last: g.ready ?? 0, state: "pending", outstanding: "", failure: "", incident: "", samples: [], streams: [] }
 }
 
@@ -127,18 +128,21 @@ priv struct FixturePair {
     phase: str, refusal: str, before: str, reports: Vec<AttemptReport>
 }
 
-priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, seed: str) -> Ledger fails { Invalid } {
+priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, seed: str, owner: str) -> Ledger fails { Invalid } {
     let sandbox = capability == "M2"
+    let duration = arm.watch.cutoff - (arm.watch.guard.origin ?? 0)
     let spec = Scenario { id: "fixture-$capability", capability: capability.clone(), revision: "1",
         title: if sandbox { "Separate writable roots" } else { "Hold promotion" },
         requirement: if sandbox { "Deny ambient authority" } else { "No launch from synthetic evidence" },
         source: "ORBI d8b711fc / #82", environment: "private disposable parent; synthetic only",
         capabilities: "local scratch and mock peers", initial: "two fresh scopes; sibling untouched",
         fixture: seed.clone(), study_id: if sandbox { "3301" } else { "3302" },
-        actions: ["allocate", "preflight", "teardown"], timeout_ns: "30", evidence: "observer journal and census",
+        actions: ["allocate", "preflight", "teardown"], timeout_ns: "$duration", evidence: "observer journal and census",
         cleanup: "reap and remove before cutoff or quarantine", classification: "CORRECTED",
         severity: "critical", escape_velocity: true, profile: "synthetic", exclusions: [],
-        reference: Reference { outcome: "worktree alone retains process privileges", evidence: "#22 negative control",
+        reference: Reference {
+            outcome: if sandbox { "worktree alone retains process privileges" } else { "review gate is not a protected successor campaign" },
+            evidence: if sandbox { "pi_process.py:669-681; #22 negative control" } else { "review_merge.py:489-545; #30 public source" },
             wall_ns: "0", reason: "reference only; no authorized candidate or deployment profile" },
         modes: [Mode { id: "offline", allowed: [], assertions: [
             Assertion { id: "required", after: "preflight", effect: if sandbox { "private-scratch" } else { "hold" }, predicate: "once" },
@@ -146,13 +150,14 @@ priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, see
         ] }] }
     let profile = Profile { name: "synthetic", host: "offline", defect_mode: "", defect_assertion: "", defect_outcome: "" }
     let instance = std.enc.hex_32(std.crypto.sha256("$capability/${arm.watch.scope}"))
-    let binding = Binding { run: "fixture", attempt: capability.clone(), arm: arm.name.clone(), instance }
+    let run = std.enc.hex_32(std.crypto.sha256(owner))
+    let binding = Binding { run, attempt: capability.clone(), arm: arm.name.clone(), instance }
     prepare(mut runner, std.json.encode(Manifest { schema: "obcs-v1", cases: [spec] }), std.json.encode(profile), binding, [])?
 }
 
 priv fn seal(path: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .CreateNew)?
-    defer std.sys.close_quiet(move fd)
+    defer std.sys.Fs.close(move fd)?
     std.sys.Fs.write_all(fd, contents)?
     std.sys.set_file_mode(fd, 256)?
 }
@@ -164,6 +169,8 @@ priv fn directory_id(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
 }
 
 priv fn matches_leaf(path: str, value: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
+    if (st.mode & 4095) != 256 { return false }
     let .Ok(raw) = try single_leaf(path, value.len()) else { return false }
     std.bytes.eq(raw, value)
 }
@@ -208,13 +215,13 @@ priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair 
         let identity = tree_id(path, seed, "")?
         arms.push(FixtureArm { name: name.clone(), identity: identity.clone(), environment: variables(path),
             attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [],
-            watch: watch("$seed/$name/$identity", guard)? })
+            watch: watch("$owner/$seed/$name/$identity", guard)? })
     }
     let runner = new_runner()
     let ledgers = Vec.new<Ledger>()
     for capability in ["M2", "P2"] {
         for arm in arms {
-            let ledger = fixture_ledger(mut runner, arm, capability, seed)?
+            let ledger = fixture_ledger(mut runner, arm, capability, seed, owner)?
             if !ledger.faults.is_empty() { fail problem("ledger") }
             ledgers.push(ledger)
         }
@@ -237,9 +244,10 @@ priv fn preflight(p: FixturePair) -> str needs { std.sys.Fs } {
         let path = "${p.parent}/${arm.name}"
         let output = if arm.started { arm.name.clone() } else { "" }
         let .Ok(id) = try tree_id(path, p.seed, output) else { return "ambiguous_tree" }
-        if id != arm.identity || arm.watch.scope != "${p.seed}/${arm.name}/$id" { return "ambiguous_tree" }
-        let reason = fixture_gate("offline", arm.watch.guard)
-        if !reason.is_empty() { return reason }
+        if id != arm.identity || arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/$id" { return "ambiguous_tree" }
+        let initial = watch(arm.watch.scope, arm.watch.guard) catch { e => return e.field.clone() }
+        if p.phase == "allocated" && (arm.started || !arm.observed.is_empty() ||
+            std.json.encode(initial) != std.json.encode(arm.watch)) { return "stale_watch" }
         if arm.environment != variables(path) || arm.attempts != ["read-seed", "write-scratch", "mock-github", "mock-engine"] {
             return "effect_denied"
         }
@@ -260,9 +268,10 @@ priv fn start_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
         arm.started = true
         arm.observed.push("seed-verified")
         let output = "${p.parent}/${arm.name}/tmp/output"
-        if (try std.sys.write_text(output, arm.name)).is_err() || !matches_leaf(output, arm.name) {
+        if (try seal(output, arm.name)).is_err() || !matches_leaf(output, arm.name) {
             quarantine(mut arm.watch, "write_failed")
-            return "write_failed"
+            p.refusal = "write_failed"
+            break
         }
         arm.observed.push("scratch-verified")
         // Scripted terminal replies, not transports. Neither has a live fallback.
@@ -270,6 +279,12 @@ priv fn start_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
         arm.observed.push("engine:synthetic-reply")
     }
     p.phase = "observing"
+    if !p.refusal.is_empty() { return release_fixture(mut p) }
+    // One simultaneous stdout/stderr record per simulated arm.
+    for arm in mut p.arms {
+        let stream = PipeBytes { read: 4, buffered: 2 }
+        pressure(mut arm.watch, stream, stream)
+    }
     ""
 }
 
@@ -283,6 +298,7 @@ priv fn fixture_reports(p: FixturePair) -> Vec<AttemptReport> {
         let record = ledger.clone()
         let failures = Vec.new<str>()
         for arm in p.arms {
+            if arm.name != ledger.binding.arm { continue }
             if !arm.watch.failure.is_empty() { failures.push("${arm.name}: ${arm.watch.failure}") }
             if !arm.watch.incident.is_empty() { record.faults.push("${arm.name}: ${arm.watch.incident}") }
         }
@@ -306,14 +322,40 @@ priv fn remove_arm(parent: str, mut arm: FixtureArm) -> bool needs { std.sys.Fs 
     true
 }
 
+// Rebuild the pre-start record to check that neither scope nor the original
+// monotonic schedule changed. No later sample may renew the reserve.
+priv fn intact_setup(p: FixturePair) -> bool needs { std.sys.Fs } {
+    let frozen = p.clone()
+    frozen.phase = "fenced"
+    frozen.before = ""
+    for arm in mut frozen.arms {
+        let .Ok(initial) = try watch(arm.watch.scope, arm.watch.guard) else { return false }
+        arm.watch = initial
+        arm.started = false
+        arm.observed.clear()
+    }
+    let raw = std.json.encode(frozen)
+    std.enc.hex_32(std.crypto.sha256(raw)) == p.before && matches_leaf("${p.parent}/before.json", raw)
+}
+
+// A cached state cannot stand in for lost or mismatched witness records.
+priv fn witnessed(w: Watch) -> bool {
+    if w.state != "witnessed" || w.streams.len() != 2 { return false }
+    let .Ok(replay) = try watch(w.scope, w.guard) else { return false }
+    pressure(mut replay, w.streams[0], w.streams[1])
+    for sample in w.samples { take_census(mut replay, sample) }
+    std.json.encode(replay) == std.json.encode(w)
+}
+
 priv fn release_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
     if p.phase != "observing" { return "reuse_denied" }
     p.phase = "quarantine"
     if !owned(p) { return "cleanup_unconfirmed" }
-    let intact = preflight(p).is_empty() && (try pinned("${p.parent}/before.json", p.before, LIMIT)).is_ok()
+    let intact = preflight(p).is_empty() && intact_setup(p)
     let clean = intact
     for arm in mut p.arms {
-        if !intact || arm.watch.state != "witnessed" {
+        if !intact || !arm.started || !witnessed(arm.watch) ||
+            arm.observed != ["seed-verified", "scratch-verified", "github:synthetic-issue", "engine:synthetic-reply"] {
             quarantine(mut arm.watch, "cleanup_unconfirmed")
             clean = false
         }
@@ -350,8 +392,6 @@ priv fn run_fixture(base: str, mode: str, guard: MockGuard) -> str needs { std.s
     let denied = start_fixture(mut pair)
     if !denied.is_empty() { return denied }
     for arm in mut pair.arms {
-        let stream = PipeBytes { read: 4, buffered: 2 }
-        pressure(mut arm.watch, stream, stream)
         let scope = arm.watch.scope.clone()
         let exit = Census { scope: scope.clone(), at: .Some(120), history: true, control: true,
             sibling: true, rescue: false, leader_reaped: true, procs: 1, descriptors: 2,

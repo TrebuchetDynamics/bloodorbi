@@ -107,7 +107,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 23 executed and passed (60 in the full native OBCS suite).
+Expect 23 executed and passed (75 in the full native OBCS suite).
 These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
@@ -285,10 +285,13 @@ The verification script discards only its successful reproducible smoke copy.
 - The [allocator](../../obcs/fixtures.blood) creates the parent exclusively.
   Both arms get the same sealed seed, separate HOME, runtime, Git and temp
   directories and no other variables. The two peer replies are literals.
-  `before.json` freezes both scopes, clock limits, v1 cases and attempted
+  `before.json` freezes both scope enrollments, clock limits, v1 cases and attempted
   effects before either scratch write. No caller-supplied path or event is
   executed. Check exact entries, directory identities, no links, seed and
   sibling contents before starting and again before removing anything.
+  A pre-start census (`stale_watch`) cannot authorize a run. Before release,
+  recheck the sealed setup and replay each arm’s stream and census records
+  against its original deadline. A cached verdict cannot replace lost evidence.
 - The [mock guard controls](../../obcs/fixtures_tests.blood) require owner
   `observer`, independent witness `census`, network denial and all positive
   bounds. The [#82 example](../decisions/isolation.md#check-the-evidence)
@@ -306,7 +309,9 @@ The verification script discards only its successful reproducible smoke copy.
   revision 1 exercise the synthetic boundary only. The public reference
   limitation is distinct from the proposed predicates. The real reference
   stays `BLOCKED` on a clean control, the candidate `NOT RUN` because absent.
-  A failed control retains causes and faults, never conformance credit. No
+  Failures stay with the affected scope: a candidate-side fixture incident
+  blocks pair cleanup without counting against the reference or implying a
+  candidate observation. A failed control earns no conformance credit. No
   operator profile, corrected oracle or qualification is supplied. The #531
   hold and separate positive study for #42 and #83 remain in force. Require
   independent technical review and checks on the exact merged delivery before
