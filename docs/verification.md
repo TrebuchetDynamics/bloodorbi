@@ -209,6 +209,99 @@ files installed. This Ubuntu PR check tests offline response handling and
 library options only. Expect `HTTPS BLOCKED` even on exit 0. Do not start a
 loopback fixture without independent authorization and containment.
 
+## Disposable quantity form v1 (#124)
+
+Generation Zero, existing ORBI only. This is the **application-side** prerequisite
+for [#10's N3/N4 trial](research/predecessor-visual.md#consent-and-future-obcs-n-cases-extended-not-a-pass),
+not a change to OBCS or permission to run a desktop. The [Ubuntu PR job](../.github/workflows/toolchain.yml)
+adds `libgtk-3-dev` for the [typed GTK 3 dialog binding](../compat/form/gtk.blood).
+Only the fixture links GTK; no extra runtime, server, browser or driver. After
+bootstrap on Linux x86-64, run from the root:
+
+```sh
+git rev-parse HEAD HEAD:compat/form
+timeout 240 sh compat/form.sh
+```
+
+Frozen source identities: tree `2507f7fa905de2520a89d5a2f29e8264bcc4e796`
+with [pinned Blood](../blood.pin), entries `bloodorbi.form.bad.main` (bad-v1)
+and `bloodorbi.form.good.main` (good-v1). Don't select by window appearance.
+The [check](../compat/form.sh) lints, runs [eight native tests](../compat/form/form_tests.blood),
+builds both and `bloodorbi.form.oracle.main` offline, prints executable SHA-256s
+and removes its private directory on exit. The binaries run `--replay` only,
+with no display environment and a required empty network trace. Native tests
+also exercise the sealed comparison using synthetic observations and captured
+stdio, without opening a window. For just the tests:
+
+```sh
+(cd compat/form && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 90 ../../scripts/blood --frozen test --offline --engine native)
+```
+
+Each process starts empty. Feed one synthetic field per LF-terminated line
+(max eight fields, 32 bytes each); each calls the same [Save handler](../compat/form/form.blood)
+as one dialog response. No accounts or real data. Private stdout starts with
+`VERSION replay`, then reset and one snapshot per handler: cumulative count,
+exact field at Save, entire append-only store and inline error. The last three
+are compact JSON values separated by spaces. The [independent oracle](../compat/form/oracle.blood)
+compares the complete bytes, including final LF, against literals, not a
+recalculation using the validator or a dispatch receipt.
+
+| Handler | Quantity | good-v1 store | bad-v1 store |
+| ---: | --- | --- | --- |
+| 0 | empty | `[]` | `[]` |
+| 1 | `abc` | `[]` | `[]` |
+| 2 | `0` | `[]` | `[0]` |
+| 3 | `1000` | `[]` | `[0]` |
+| 4 | `5` | `[5]` | `[0,5]` |
+| 5 | `1` | `[5,1]` | `[0,5,1]` |
+| 6 | `999` | `[5,1,999]` | `[0,5,1,999]` |
+
+**Offline replay requires all six Saves.** The sealed #10 trial instead requires
+reset and exactly the first four Saves (`abc`, `0`, `1000`, `5`), ending with
+`[5]` on good-v1 or `[0,5]` on the seeded bad-v1. The `1` and `999` boundary
+checks belong only to replay. Neither comparison accepts a prefix: a replay
+cut after `5` lacks both the boundaries for replay and the fresh marker binding
+for a trial. Never trim or relabel a stream.
+
+Only nonempty ASCII digits representing 1–999 save once and clear the error;
+bad-v1 deliberately also accepts zero. Rejection leaves the store unchanged,
+requests quantity focus and sets `Enter a whole number from 1 to 999`.
+`oracle bad` matching means **defect reproduced**, not a fix. Expect both
+scheduled matches, exit 1 with `Rejected good replay: expected reset and six exact Save observations`
+for the bad trace and a fake dispatch, then `Quantity replay passed (no display)`.
+An unexpected mismatch, extra/missing event, unknown reset, nonzero fixture exit
+or incomplete stream invalidates the run. Check the tree, entry, input order and
+private readback, then restart offline; never retry an uncertain click.
+
+**Future launch requirements, not a launch instruction.** Require separate
+approval and proven isolation per the [capability table](research/predecessor-visual.md#capability-table).
+Use fresh disposable Sway/Wayland only, `GDK_BACKEND=wayland`, GTK 3.24.41,
+1280×720 at scale 1, `LC_ALL=C.UTF-8`, Adwaita and `gtk-font-name=DejaVu Sans 11`
+in the private GTK settings. Pin DejaVu Sans 2.37 regular TTF SHA-256
+`ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280`;
+verify effective settings, no substitutions. A 480×220 scroll case is additional,
+not a replacement. GTK limits the entry to 32 characters.
+
+For each role and arm, a trusted custodian would start one `oracle ARM --trial`
+with private non-terminal pipes. It seals a fresh random marker's SHA-256 in
+memory **before** emitting exactly 16 lowercase hex bytes. Relay only those bytes
+to the matching form's `--form` stdin and close that input. Keep pipes, processes
+and readback inaccessible to the observer and driver. The marker appears on the
+form; the application header replaces `replay` with its digest, never the text.
+Return the independent visual transcription plus LF followed by the unmodified
+application stream to the waiting oracle (4096 bytes maximum, then EOF).
+Missing or mismatched readings or traces fail. Bound the whole trial externally,
+discard private state on exit and prove cleanup. Neither marker agreement nor
+these offline tests prove real focus, input, scrolling, unclipped text, fresh
+frames or observer independence. No screenshot is an oracle input.
+
+Join [#124](https://github.com/TrebuchetDynamics/bloodorbi/issues/124) run/attempt
+`7ff643d4` (base `159228c8fd354636aa8b9ef778db08af90de22fc`) to
+[PR #550](https://github.com/TrebuchetDynamics/bloodorbi/pull/550),
+exact tested head, executable hashes, negative controls and cleanup. Require
+both independent PR checks and review on the final head, confirmed merge and no
+later reversal. Hold dependents; no visual qualification or release by closure.
+
 ## What `scripts/verify` runs
 
 The standalone [package](../bloodorbi/package.blood) lives below the root

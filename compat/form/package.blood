@@ -1,0 +1,12 @@
+Package {
+    name: "quantity-fixture"
+    caps: [.Env, .Stdio, .Random]
+    ffi: Ffi {
+        symbols: ["gtk_init_check", "gtk_dialog_new", "gtk_dialog_get_content_area", "gtk_dialog_add_button",
+            "gtk_dialog_run", "gtk_window_set_default_size", "gtk_widget_set_size_request", "gtk_widget_show_all",
+            "gtk_widget_destroy", "gtk_widget_grab_focus", "gtk_box_new", "gtk_box_pack_start", "gtk_container_add",
+            "gtk_scrolled_window_new", "gtk_entry_new", "gtk_entry_set_max_length", "gtk_entry_get_text",
+            "gtk_label_new", "gtk_label_set_text"]
+        linux: Link { libs: ["gtk-3"] }
+    }
+}

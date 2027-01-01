@@ -1,0 +1,85 @@
+namespace bloodorbi.form.oracle
+
+// Frozen wire observations, independent of the form parser, serializer and handler.
+@derive(Copy, Eq) pub enum Arm { Bad, Good }
+
+// #10 ends here. Only offline replay continues through the two boundaries.
+priv fn first_four(arm: Arm, binding: str) -> str {
+    let version = if arm == .Bad { "bad-v1" } else { "good-v1" }
+    let trace = "$version $binding\n"
+    trace.push(r#"0 "" [] ""
+1 "abc" [] "Enter a whole number from 1 to 999"
+"#)
+    if arm == .Bad {
+        trace.push(r#"2 "0" [0] ""
+3 "1000" [0] "Enter a whole number from 1 to 999"
+4 "5" [0,5] ""
+"#)
+    } else {
+        trace.push(r#"2 "0" [] "Enter a whole number from 1 to 999"
+3 "1000" [] "Enter a whole number from 1 to 999"
+4 "5" [5] ""
+"#)
+    }
+    trace
+}
+
+pub fn matches(arm: Arm, trace: str) -> bool {
+    let expected = first_four(arm, "replay")
+    if arm == .Bad {
+        expected.push(r#"5 "1" [0,5,1] ""
+6 "999" [0,5,1,999] ""
+"#)
+    } else {
+        expected.push(r#"5 "1" [5,1] ""
+6 "999" [5,1,999] ""
+"#)
+    }
+    trace == expected
+}
+
+// The custodian keeps the seal and passes only the challenge to the private
+// form input. Never take the expected reading or arm from the observations.
+pub struct Seal { priv arm: Arm, priv digest: str }
+
+pub fn issue(arm: Arm) -> (str, Seal) needs { std.sys.Random } fails { std.os.Errno } {
+    let marker = std.enc.hex_str(std.sys.Random.bytes(8)?)
+    let digest = std.enc.hex_32(std.crypto.sha256(marker))
+    (marker, Seal { arm, digest })
+}
+
+pub fn Seal.accepts(seal: Seal, reading: str, trace: str) -> bool {
+    reading.len() == 16 && std.enc.hex_32(std.crypto.sha256(reading)) == seal.digest &&
+        trace == first_four(seal.arm, seal.digest)
+}
+
+// One process per trial. A trusted custodian relays the 16 private bytes,
+// then supplies the observer's reading and the application's separate stream.
+priv fn trial(arm: Arm) -> u8 needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    if std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) { return 2 }
+    let challenge = issue(arm)?
+    std.sys.Stdio.write_out(challenge.0)?
+    let input = std.sys.Stdio.read_all_bytes(4096)?.to_str()?
+    if (input.find("\n") ?? 0) == 16 {
+        if challenge.1.accepts(input[0..16], input[17..input.len()]) { return 0 }
+    }
+    std.sys.Stdio.eprintln("Rejected trial: expected matching marker, reset and four exact Save observations")
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let args = std.os.args()
+    if args.is_empty() || (args[0] != "bad" && args[0] != "good") ||
+        !(args.len() == 1 || (args.len() == 2 && args[1] == "--trial")) {
+        std.sys.Stdio.eprintln("Usage: oracle (bad | good) [--trial]")
+        return 2
+    }
+    let arm = if args[0] == "bad" { Arm.Bad } else { Arm.Good }
+    if args.len() == 2 { return trial(arm)? }
+    if !matches(arm, std.sys.Stdio.read_all_bytes(4096)?.to_str()?) {
+        std.sys.Stdio.eprintln("Rejected ${args[0]} replay: expected reset and six exact Save observations")
+        return 1
+    }
+    std.sys.Stdio.write_out("Matched ${args[0]} replay (non-display only)\n")?
+    0
+}
