@@ -33,7 +33,7 @@ git status --porcelain
 ```
 
 Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
-26 native tests executed and passed (three CLI and 23 execution, none skipped
+27 native tests executed and passed (three CLI and 24 execution, none skipped
 or refused), an ELF 64-bit x86-64 executable and `Native CLI smoke passed`.
 The CLI tests call `main`
 with Blood's test argument and capture layers. The shell only drives tools and
@@ -67,7 +67,7 @@ From the root after bootstrap:
 (cd bloodorbi && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'execution:')
 ```
 
-Expect 23 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
+Expect 24 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
 seam, not a CLI command or an engine trial. Start a `Recording` with the
 controller's current key. Call `observe` once per sealed record, including
 rejected and truncated records. The controller supplies `Capture`, **not**
@@ -80,7 +80,10 @@ by time or content. Use separate operation IDs for concurrent activities of
 the same kind and each physical submission. Keep each native request and its
 stop on the same producer/channel with the same request ID. Concurrent turns
 on one channel need distinct request IDs. A late broker send remains counted
-but cannot establish a usable turn. Parents name earlier journal positions.
+but cannot establish a usable turn. An ambiguous reply or a usable reply
+first observed after the terminal or process exit cannot close a gap. If a
+conflicting record changes operation, neither operation can rely on that
+record for authority or restore evidence. Parents name earlier journal positions.
 A terminal records `UnknownOutcome` if its operation or a causal ancestor's
 operation still has an unverified required write, a running tool or an open
 model request. Unrelated work may finish independently before process exit.
@@ -209,7 +212,7 @@ conformance result.
   reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
 
 To prove failure propagation after bootstrap, run this separate negative
-control. Expect exit **1**, `2 != 0`, 25 passed and one failed, before the
+control. Expect exit **1**, `2 != 0`, 26 passed and one failed, before the
 release build. Only the disposable copy is changed and discarded.
 
 ```sh

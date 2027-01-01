@@ -196,6 +196,12 @@ priv fn owns(r: Recording, k: EngineKey) -> bool {
     true
 }
 
+priv fn same_record(c: Capture, p: Capture) -> bool {
+    c.source == p.source && c.channel == p.channel &&
+        ((c.event_id is .Id(_) && c.event_id == p.event_id) || c.handle == p.handle ||
+         (c.native_sequence != .None && c.native_sequence == p.native_sequence))
+}
+
 priv fn classify(r: Recording, e: Observation) -> Delivery {
     let c = e.capture
     if !owns(r, c.key) { return .Stale }
@@ -213,8 +219,7 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
         }
         if p.source != c.source || p.channel != c.channel { continue }
         if prior.delivery == .Normalized && p.native_sequence is .Some(n) { last = .Some(n) }
-        if (c.event_id is .Id(_) && c.event_id == p.event_id) || c.handle == p.handle ||
-            (c.native_sequence != .None && c.native_sequence == p.native_sequence) {
+        if same_record(c, p) {
             // A matching bounded prefix is not proof of identical full records.
             if !dropped && c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
                 c.truncated == p.truncated && e.bytes == prior.bytes &&
@@ -239,19 +244,28 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
 }
 
 priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> Delivery {
-    let submitted = false
+    let submitted: u64 = 0
     for parent in c.parents {
         if parent == 0 || parent > r.events.len() { return .Gap }
         let p = r.events[parent - 1]
         if p.delivery != .Normalized { return .Gap }
-        if p.fact == .Submitted && p.capture.operation == c.operation && p.capture.channel == c.channel &&
-            p.capture.request_id == c.request_id { submitted = true }
+        if p.fact == .Submitted && p.failure == .None && p.capture.operation == c.operation &&
+            p.capture.channel == c.channel && p.capture.request_id == c.request_id { submitted = parent }
     }
-    if fact is .Response(_) | .Refusal && !submitted { return .Gap }
+    if fact is .Response(_) | .Refusal {
+        if submitted == 0 { return .Gap }
+        // A parent index cannot disambiguate overlapping sends on the wire,
+        // even if the competing turn has closed by the time this reply arrives.
+        for i in submitted..r.events.len() {
+            let other = r.events[i]
+            if other.delivery == .Normalized && other.fact == .Submitted &&
+                indistinguishable(c, other.capture) { return .Conflict }
+        }
+    }
     let op = c.operation
     if fact == .Cleanup && !exited { return .Gap }
     if exited && fact is .Exit(_) | .Signal(_) | .Launched | .Ready | .Created { return .Conflict }
-    if (exited || terminal_seen(r, op)) && fact is .Terminal(_) | .CancelRequest | .CancelConfirmed |
+    if (exited || terminal_seen(r, op)) && fact is .Terminal(_) | .Response(.Usable) | .CancelRequest | .CancelConfirmed |
         .Started | .Ack | .EffectRequired | .ToolRequest | .ToolStart | .PermissionRequest | .Granted |
         .ModelRequest | .Waiting | .Streaming { return .Conflict }
     if fact == .CancelConfirmed && !has_fact(r, op, .CancelRequest) { return .Gap }
@@ -297,6 +311,11 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
 }
 
 // Concurrent turns sharing a producer epoch require distinct native IDs.
+priv fn indistinguishable(c: Capture, p: Capture) -> bool {
+    p.source == c.source && p.channel == c.channel &&
+        (p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id)
+}
+
 priv fn ambiguous_turn(r: Recording, c: Capture) -> bool {
     let closed = Set.new<u64>()
     for e in r.events {
@@ -305,8 +324,7 @@ priv fn ambiguous_turn(r: Recording, c: Capture) -> bool {
     for e in r.events {
         if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .Submitted) { continue }
         let p = e.capture
-        if p.operation == c.operation || p.source != c.source || p.channel != c.channel || closed.contains(p.operation) { continue }
-        if p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id { return true }
+        if p.operation != c.operation && !closed.contains(p.operation) && indistinguishable(c, p) { return true }
     }
     false
 }
@@ -455,14 +473,30 @@ priv fn frame_counts(r: Recording, shape: Shape) -> FrameCounts {
     s
 }
 
+// Changing the operation on a conflicting delivery disputes the original
+// receipt too. Do not invalidate independent operations on the same channel.
+priv fn disputed(r: Recording, op: u64) -> bool {
+    for p in r.events {
+        if p.capture.operation != op { continue }
+        if p.delivery == .Conflict { return true }
+        if p.delivery != .Normalized { continue }
+        for i in p.sequence..r.events.len() {
+            let e = r.events[i]
+            if e.delivery == .Conflict && same_record(e.capture, p.capture) { return true }
+        }
+    }
+    false
+}
+
 // A distinct operation per physical submission. Never replace a broker
 // observation with a generic engine interruption, local readiness or a plan.
 priv fn observed_authority(r: Recording, op: u64) -> Authority {
+    if disputed(r, op) { return .Unresolved }
     let answer = Authority.Unresolved
     let refused = false
     for e in r.events {
         if e.capture.operation != op || e.delivery is .Duplicate | .Stale { continue }
-        if e.delivery == .Conflict || (e.capture.source == .Broker && e.delivery != .Normalized) { return .Unresolved }
+        if e.capture.source == .Broker && e.delivery != .Normalized { return .Unresolved }
         if e.delivery != .Normalized { continue }
         if e.fact == .Submitted && e.failure != .None { return .Unresolved }
         if e.fact == .Refusal { refused = true }
@@ -477,6 +511,7 @@ priv fn observed_authority(r: Recording, op: u64) -> Authority {
 
 // Keep the native claim even when the independent chain is incomplete.
 priv fn recovery(r: Recording, op: u64) -> Recovery {
+    if disputed(r, op) { return .Unverified }
     let result = Recovery.Unverified
     let fresh = false
     let claim = false

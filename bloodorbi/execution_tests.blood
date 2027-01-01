@@ -89,6 +89,11 @@ test "execution: scoped broker responses require the matching submission, not ju
     assert r.events[1].delivery == .Stale && r.events[2].delivery == .Bad
     assert r.events[3].delivery == .Gap && r.events[4].delivery == .Bad
     assert observed_authority(r, 1) == .Unresolved && observed_authority(r, 2) == .Unresolved
+    let conflict = Recording { current: assignment() }
+    emit(mut conflict, receipt(1, .Broker), "submitted")
+    emit(mut conflict, reply(2, 1), "usable")
+    emit(mut conflict, Capture { operation: 2, event_id: .Id(2), ..reply(3, 1) }, "rejected")
+    assert conflict.events[2].delivery == .Conflict && observed_authority(conflict, 1) == .Unresolved
     for pair in [("missing", Authority.Missing), ("expired", .Expired), ("refusal", .Unresolved)] {
         let trace = Recording { current: k.clone() }
         emit(mut trace, receipt(1, .Broker), "submitted")
@@ -323,6 +328,9 @@ test "execution: a resume claim proves neither live continuation nor verified re
     assert existing.events[1].capture.source == .Engine && has_fact(existing, 1, .CheckpointAck)
     assert recovery(existing, 1) == .Unverified && recovery(stale, 1) == .Unverified
     assert recovery(matching, 1) == .Restored && recovery(matching, 2) == .Unverified
+    emit(mut matching, Capture { operation: 2, event_id: .Id(4), checkpoint: .Some(Checkpoint {
+        position: 104, ..snapshot.clone() }), ..receipt(5, .Observer) }, "position-read")
+    assert matching.events[4].delivery == .Conflict && recovery(matching, 1) == .Unverified
     assert recovery(resume(.Some(snapshot.clone()), .None), 1) == .Unverified
     for changed in [Checkpoint { position: 104, ..snapshot.clone() }, Checkpoint { digest: 10, ..snapshot.clone() }] {
         assert recovery(resume(.Some(snapshot.clone()), .Some(changed.clone())), 1) == .Unverified
@@ -424,6 +432,14 @@ test "execution: one ID-less turn per channel; no late or hidden resubmission" {
     emit(mut late, reply(6, 5), "usable")
     assert count_fact(late, .Submitted) == 1 && observed_authority(late, 1) == .Unresolved
     assert evidence_gap(late) == .Some(.Partial)
+    let delayed = Recording { current: assignment() }
+    emit(mut delayed, receipt(1, .Broker), "submitted")
+    emit(mut delayed, receipt(2, .Engine), "terminal")
+    emit(mut delayed, receipt(3, .Supervisor), "exit:0")
+    emit(mut delayed, receipt(4, .Supervisor), "cleanup")
+    assert evidence_gap(delayed) == .Some(.Partial)
+    emit(mut delayed, reply(5, 1), "usable")
+    assert observed_authority(delayed, 1) == .Unresolved && evidence_gap(delayed) == .Some(.Partial)
     let split = Recording { current: assignment() }
     emit(mut split, receipt(1, .Broker), "submitted")
     emit(mut split, reply(2, 1), "usable")
@@ -432,6 +448,25 @@ test "execution: one ID-less turn per channel; no late or hidden resubmission" {
     emit(mut split, Capture { operation: 2, ..receipt(4, .Broker) }, "submitted")
     emit(mut split, Capture { operation: 2, ..reply(5, 4) }, "usable")
     assert count_fact(split, .Submitted) == 2 && observed_authority(split, 2) == .Unresolved
+}
+
+test "execution: ODO-0010 overlapping broker sends need distinguishable request IDs" {
+    for distinct in [false, true] {
+        let r = Recording { current: assignment() }
+        let first = if distinct { Identifier.Id(10) } else { Identifier.NoId }
+        let second = if distinct { Identifier.Id(11) } else { Identifier.NoId }
+        emit(mut r, Capture { request_id: first, ..receipt(1, .Broker) }, "submitted")
+        emit(mut r, Capture { operation: 2, request_id: second, ..receipt(2, .Broker) }, "submitted")
+        emit(mut r, Capture { operation: 2, request_id: second, ..reply(3, 2) }, "rejected")
+        emit(mut r, Capture { operation: 2, ..receipt(4, .Engine) }, "terminal-failed")
+        emit(mut r, Capture { request_id: first, ..reply(5, 1) }, "usable")
+        assert count_fact(r, .Submitted) == 2
+        if distinct {
+            assert observed_authority(r, 1) == .Usable && observed_authority(r, 2) == .Rejected
+        } else {
+            assert observed_authority(r, 1) == .Unresolved && observed_authority(r, 2) == .Unresolved
+        }
+    }
 }
 
 test "execution: terminal freezes only its own and causally required work before exit" {
