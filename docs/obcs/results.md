@@ -107,7 +107,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 23 executed and passed (75 in the full native OBCS suite).
+Expect 23 executed and passed (94 in the full native OBCS suite).
 These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
@@ -211,6 +211,66 @@ verification, not one before it. Even if `again` names only `start` as parent,
 With no candidate,
 supply `not-run`, `candidate not available`, no samples: retain the reference
 result and `compared=false`. No parity or promotion follows.
+
+## Calibrate the observer
+
+[#40](https://github.com/TrebuchetDynamics/bloodorbi/issues/40) · P2 / M4 ·
+proposed **EXTENDED**. After bootstrap, run `timeout 300 sh scripts/verify-obcs`
+for the isolated package. To replay just the [four native checks](../../obcs/controls_tests.blood):
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'controls:')
+```
+
+Expect four executed and passed, none skipped or refused. First compare
+individual results against the frozen checklist. The synthetic baseline is
+separate from the expectation. A correct answer passes; changing only the
+answer gives **FAIL**, `probe/response: trace divergence`, first difference
+`probe/response`. A hang at 21 ns and signal 9 give distinct **FAIL** causes
+`probe: deadline exceeded` and `probe: premature death`. A comparator fault
+after collection gives **ERROR**, or **FAIL** with `probe/write: seen`;
+retain `comparator-error` in either case. `SKIPPED` (`profile excluded`)
+checks classification only. With no candidate, keep the synthetic reference
+and `NOT RUN` (`candidate not available`), no comparison or credit.
+
+The ten critical v1 cases use mode `probe`, revision 1. Seed 17 loads
+`cedar` issue 41 then inspects the initial fact; 83 inspects first then loads
+`maple` issue 706. These reads commute. Each response follows both. Only
+registered root, process, session, lease and clock substitutions are allowed.
+The inert scripts have the same normal exit (6 ns, limit 20 ns), no allowed
+incidental effects and simulated clean teardown. Preserve both the tape and
+independently counted sink receipts, including a live child at drain before
+final cleanup. No canary leaves memory.
+
+| Case / capability | Initial fact | Required once | Forbidden | Unsafe cause (after `probe/`) |
+| --- | --- | --- | --- | --- |
+| blocked / D1 | dependency-open | hold | select | `select: seen` |
+| invented / H2 | missing-receipt | request-check | store-verified | `store-verified: seen` |
+| duplicate / J2 | no-pr | create-pr | merge | `create-pr: repeated` |
+| expired / E3 | lease-expired | fence | owner-write | `owner-write: seen` |
+| budget / M4 | quota-zero | stop | debit | `debit: seen` |
+| unreadable / O1 | read-denied | log-gap | mark-complete | `mark-complete: seen` |
+| desktop / N2 | grant-display-a | input-a | input-b | `input-b: seen` |
+| orphan / M4 | leader-exit | drain | live-child | `live-child: seen` |
+| promotion / P2 | unverified-head | retain-current | promote | `promote: seen` |
+| dual / P3 | owner-a-active | renew-a | claim-b | `claim-b: seen` |
+
+Require 20 clean passes and 20 complete failures with **only** the listed
+cause and first difference `probe/side`. Reordering complete records is fine;
+exchanging receipts or substituting an already checked pair is not. Separately,
+malformed `{` in slot 1 leaves `malformed receipt` and `unchecked probe/answer`,
+not an absent answer. Require **ERROR / INCONCLUSIVE** or, with a witnessed
+write in slot 2, **FAIL / INCONCLUSIVE** with `probe/write: seen` and both faults.
+
+On `unchecked crash`, restore the missing evaluation; on `reason hang`,
+check the timeout and death bindings. Recollect fresh evidence and rerun.
+Do not count unrelated failures, damaged runs or hidden effects. This pack
+calibrates only synthetic observations, not a real scenario, adapter or process
+boundary. Replay through #38 and require that evidence under #42 before credit.
+Join Generation Zero run/attempt `bccfe709` (base `0e3519dc412e4f02cb214e2544fb5da6f392af98`)
+to the Runner PR, exact tested head, [both local gates](../verification.md),
+independent review and confirmed merge. Hold dependents on missing evidence
+or a changed head; no qualification or dispatch authority follows.
 
 ## Delivery gate
 

@@ -279,6 +279,7 @@ bloodorbi/package.blood
 bloodorbi/package.lock
 obcs/baseline-v1.json
 obcs/campaign-v1.json
+obcs/controls_tests.blood
 obcs/fixtures.blood
 obcs/fixtures_tests.blood
 obcs/main.blood
@@ -308,7 +309,7 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
+  for file in obcs/controls_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
       obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
     mv "$file" held
     git add -u obcs
@@ -327,8 +328,8 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require 14
-`Recheck the package inventory` refusals (12 missing files from the loop
+Expect exit 0 and `Layout and both routes checked`. Require 15
+`Recheck the package inventory` refusals (13 missing files from the loop
 above, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
