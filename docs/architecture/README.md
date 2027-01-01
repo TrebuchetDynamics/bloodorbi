@@ -49,7 +49,9 @@ Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
 [registry_tests.blood](../../obcs/registry_tests.blood) checks coverage and history.
 [results.blood](../../obcs/results.blood) records independent synthetic
 [attempt outcomes](../obcs/results.md); [results_tests.blood](../../obcs/results_tests.blood)
-exercises the ledger without an adapter. It must build without `bloodorbi/`
+exercises the ledger without an adapter. [manifest.blood](../../obcs/manifest.blood)
+validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
+uses synthetic custody only. The suite must build without `bloodorbi/`
 present. Live evaluation remains planned.
 Exchange versioned public data and
 invoke the artifact as a black box in isolation. Neither build links the
@@ -192,6 +194,8 @@ bloodorbi/package.blood
 bloodorbi/package.lock
 obcs/main.blood
 obcs/main_tests.blood
+obcs/manifest.blood
+obcs/manifest_tests.blood
 obcs/package.blood
 obcs/package.lock
 obcs/registry.blood
@@ -233,12 +237,14 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  mv obcs/results.blood held
-  git add -u obcs
-  if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
-  mv held obcs/results.blood
-  git add obcs/results.blood
-  inventory
+  for file in obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood; do
+    mv "$file" held
+    git add -u obcs
+    if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
+    mv held "$file"
+    git add "$file"
+    inventory
+  done
   for package in bloodorbi obcs; do
     touch "$package/unlisted.blood"
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -254,12 +260,13 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 including three `Recheck the package inventory` messages
-(missing ledger, extra application file, extra suite file),
+Expect exit 0 including five `Recheck the package inventory` messages
+(missing ledger, validator or validator tests, extra application file, extra suite file),
 `Rejected: opencode -> scheduling` and `Rejected: missing policy` (each
 modified copy fails with status 1 and is discarded). Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
-expect `OBCS reader smoke passed` and `OBCS inventory smoke passed`.
+expect `OBCS reader smoke passed`, `OBCS inventory smoke passed` and
+`BEQP replay smoke passed`.
 For a real rejection, remove the reverse call or restore the missing owner;
 do not grant the engine control to make a diagram pass.
 
