@@ -385,6 +385,12 @@ test "execution: mismatched stops cannot settle concurrent activity" {
         emit(mut r, Capture { request_id: .Id(20), ..receipt(4, .Engine) }, pair.1)
         assert r.events[3].delivery == .Conflict
     }
+    let write = Recording { current: assignment() }
+    emit(mut write, Capture { request_id: .Id(20), ..receipt(1, .Controller) }, "effect-required")
+    emit(mut write, Capture { request_id: .Id(21), ..receipt(2, .Observer) }, "effect-verified")
+    assert write.events[1].delivery == .Gap && evidence_gap(write) == .Some(.UnknownOutcome)
+    emit(mut write, Capture { request_id: .Id(20), ..receipt(3, .Observer) }, "effect-verified")
+    assert count_fact(write, .EffectVerified) == 1
     let r = Recording { current: assignment() }
     emit(mut r, receipt(1, .Engine), "model-request")
     emit(mut r, Capture { channel: 2, ..receipt(2, .Engine) }, "model-stop")
@@ -428,6 +434,36 @@ test "execution: one ID-less turn per channel; no late or hidden resubmission" {
     assert count_fact(split, .Submitted) == 2 && observed_authority(split, 2) == .Unresolved
 }
 
+test "execution: terminal freezes only its own and causally required work before exit" {
+    for link in [0u64, 2, 3] {
+        let r = Recording { current: assignment() }
+        emit(mut r, receipt(1, .Engine), "ack")
+        emit(mut r, Capture { operation: 2, ..receipt(2, .Controller) }, "effect-required")
+        if link == 3 {
+            emit(mut r, Capture { operation: 3, parents: [2], ..receipt(3, .Engine) }, "message:progress")
+        }
+        let terminal = r.events.len()
+        emit(mut r, Capture { parents: if link == 0 { [] } else { [link] }, ..receipt(4, .Engine) }, "terminal")
+        emit(mut r, Capture { operation: 2, ..receipt(5, .Observer) }, "effect-verified")
+        emit(mut r, receipt(6, .Supervisor), "exit:0")
+        emit(mut r, receipt(7, .Supervisor), "cleanup")
+        assert frame_counts(r, .Cli).normalized == r.events.len() && has_fact(r, 2, .EffectVerified)
+        if link == 0 {
+            assert r.events[terminal].failure == .None && evidence_gap(r) == .None
+        } else {
+            assert r.events[terminal].failure == .Some(.UnknownOutcome) && evidence_gap(r) == .Some(.UnknownOutcome)
+        }
+    }
+    let verified = Recording { current: assignment() }
+    emit(mut verified, receipt(1, .Engine), "ack")
+    emit(mut verified, Capture { operation: 2, ..receipt(2, .Controller) }, "effect-required")
+    emit(mut verified, Capture { operation: 2, ..receipt(3, .Observer) }, "effect-verified")
+    emit(mut verified, Capture { parents: [2], ..receipt(4, .Engine) }, "terminal")
+    emit(mut verified, receipt(5, .Supervisor), "exit:0")
+    emit(mut verified, receipt(6, .Supervisor), "cleanup")
+    assert evidence_gap(verified) == .None
+}
+
 test "execution: exit with an open write stays uncertain even after late readback" {
     let r = Recording { current: assignment() }
     emit(mut r, receipt(1, .Engine), "ack")
@@ -445,6 +481,10 @@ test "execution: exit with an open write stays uncertain even after late readbac
         emit(mut missing, receipt(4, .Supervisor), "exit:0")
         emit(mut missing, receipt(5, .Supervisor), "cleanup")
         assert evidence_gap(missing) != .None
+        if token == "permission-request" {
+            emit(mut missing, receipt(6, .Engine), "granted")
+            assert missing.events[5].delivery == .Conflict && evidence_gap(missing) != .None
+        }
     }
     let complete = Recording { current: assignment() }
     for token in ["start", "tool-request", "permission-request", "granted", "tool-start", "tool-result",

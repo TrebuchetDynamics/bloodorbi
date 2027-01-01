@@ -252,7 +252,7 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     if fact == .Cleanup && !exited { return .Gap }
     if exited && fact is .Exit(_) | .Signal(_) | .Launched | .Ready | .Created { return .Conflict }
     if (exited || terminal_seen(r, op)) && fact is .Terminal(_) | .CancelRequest | .CancelConfirmed |
-        .Started | .Ack | .EffectRequired | .ToolRequest | .ToolStart | .PermissionRequest |
+        .Started | .Ack | .EffectRequired | .ToolRequest | .ToolStart | .PermissionRequest | .Granted |
         .ModelRequest | .Waiting | .Streaming { return .Conflict }
     if fact == .CancelConfirmed && !has_fact(r, op, .CancelRequest) { return .Gap }
     if fact is .ToolResult | .ToolFailure {
@@ -278,8 +278,9 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     for prior in r.events {
         let p = prior.capture
         if prior.delivery != .Normalized || p.operation != op { continue }
-        // These receipts may cross from controller to engine.
+        // These receipts may cross producers, but not request boundaries.
         if (prior.fact == .CancelRequest && fact == .CancelConfirmed) ||
+            (prior.fact == .EffectRequired && fact == .EffectVerified) ||
             (prior.fact == .PermissionRequest && fact == .Granted) {
             if p.request_id != c.request_id { return .Gap }
         }
@@ -323,6 +324,24 @@ priv fn outstanding(r: Recording, op: u64) -> bool {
         (has_fact(r, op, .ModelRequest) && !has_fact(r, op, .ModelStop))
 }
 
+// Parents are validated earlier journal positions. Walk backwards once so a
+// chain of dependencies cannot omit a required write or pull in unrelated work.
+priv fn terminal_outstanding(r: Recording, c: Capture) -> bool {
+    if outstanding(r, c.operation) { return true }
+    let ancestors = Set.new<u64>()
+    for parent in c.parents { ancestors.insert(parent) }
+    for i in 0..r.events.len() {
+        let p = r.events[r.events.len() - 1 - i]
+        if p.delivery != .Normalized { continue }
+        if p.capture.operation != c.operation {
+            if !ancestors.contains(p.sequence) { continue }
+            if outstanding(r, p.capture.operation) { return true }
+        }
+        for parent in p.capture.parents { ancestors.insert(parent) }
+    }
+    false
+}
+
 priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
     if e.delivery is .Stale | .Duplicate { return .None }
     if e.delivery != .Normalized { return .Some(.Partial) }
@@ -350,7 +369,7 @@ priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
         .Response(.Usable) => .None,
         .Denied | .Refusal | .Response(_) => .Some(.Refused),
         .TransportLoss | .Interrupted => .Some(.UnknownOutcome),
-        .Terminal(_) if outstanding(r, op) => .Some(.UnknownOutcome),
+        .Terminal(_) if terminal_outstanding(r, e.capture) => .Some(.UnknownOutcome),
         .Exit(code) if code != 0 => .Some(.Partial),
         .Signal(_) | .Terminal(.Failed) | .Terminal(.Cancelled) => .Some(.Partial),
         .Terminal(.Complete) if has_fact(r, op, .CancelRequest) ||
