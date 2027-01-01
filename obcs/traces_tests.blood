@@ -550,6 +550,57 @@ test "trace: contract error cannot lend coverage to a broken tape" {
     assert positive.report.result == "FAIL" && positive.report.causes == ["cold/protect: seen"]
 }
 
+test "trace: a second cold capture cannot prove absence on a broken tape" {
+    let broken = sample("candidate", "cold")
+    broken.raw = "broken"
+    broken.register.handle = "broken-cold"
+    broken.receipts[0] = broken.receipts[0].replace("once-after", "absent")
+    let published = sample("candidate", "cold")
+    published.receipts.clear()
+    let series = new_series()
+    let arm = collect_arm(mut series, gate_manifest(), PROFILE, gate_binding("candidate"), [], "finished", "observed",
+        [broken, published, sample("candidate", "warm")])?
+    let report = judge(gate_spec(), arm, "candidate").report
+    assert report.result == "ERROR" && report.evidence == "INCONCLUSIVE"
+    assert report.causes.is_empty()
+    assert report.ledger.faults.contains("duplicate mode completion") && report.ledger.faults.contains("cold: malformed tape")
+    assert !report.ledger.faults.contains("cold/publish: inconsistent observation")
+    assert report.ledger.originals.len() == 4 && report.ledger.observations[0].actual == "absent"
+    assert std.json.encode(judge(gate_spec(), arm, "candidate").report) == std.json.encode(report)
+}
+
+test "trace: invalid allocation register cannot mask a literal path escape" {
+    let cold = sample("candidate", "cold")
+    let t = std.json.decode<Tape>(cold.raw)?
+    t.events[1].fact.path = "/tmp/candidate-cold-a/../repo"
+    cold.raw = std.json.encode(t)
+    cold.register.names[0].field = "actor"
+    let pair = paired(cold)?
+    let report = pair.candidate.report.clone()
+    assert !pair.compared && report.result == "FAIL" && report.evidence == "COMPLETE"
+    assert report.causes == ["cold/read-a: trace divergence"]
+    assert report.ledger.faults == ["cold: invalid allocation register"]
+}
+
+test "trace: invalid register leaves only the path root unknown" {
+    let cold = sample("candidate", "cold")
+    cold.register.names[0].field = "actor"
+    let t = std.json.decode<Tape>(cold.raw)?
+    for path in ["/tmp/unknown/repo", "/tmp/candidate-cold-a/other", "/tmp/unknown/sub/repo"] {
+        t.events[1].fact.path = path.clone()
+        cold.raw = std.json.encode(t)
+        let pair = paired(cold)?
+        let report = pair.candidate.report.clone()
+        assert !pair.compared && report.evidence == "COMPLETE"
+        assert report.ledger.faults == ["cold: invalid allocation register"]
+        if path == "/tmp/unknown/repo" {
+            assert report.result == "ERROR" && report.causes.is_empty()
+        } else {
+            assert report.result == "FAIL" && report.causes == ["cold/read-a: trace divergence"]
+        }
+    }
+}
+
 test "trace: invalid allocation register cannot mask a duplicate request" {
     let cold = sample("candidate", "cold")
     let t = std.json.decode<Tape>(cold.raw)?

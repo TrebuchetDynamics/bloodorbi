@@ -96,7 +96,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 20 executed and passed (56 in the full native OBCS suite).
+Expect 23 executed and passed (59 in the full native OBCS suite).
 These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
@@ -177,9 +177,20 @@ is a failure; a missing tape (`trace=false`, empty raw input) alone is
 `BLOCKED` / `INCONCLUSIVE`. An unchecked mandatory predicate is `ERROR`.
 An invalid contract does not bypass tape validation: a malformed cold tape
 and `publish: absent` still give `ERROR` / `INCONCLUSIVE`, not an omission.
-A separately witnessed write survives even a cyclic graph.
+A second cold tape showing publication cannot support the broken capture's
+`absent` receipt. Check each receipt against its own sample, not just its mode.
+Keep `cold: malformed tape` and `duplicate mode completion` with no omission
+cause. Collect a fresh sample rather than combining completions. A separately
+witnessed write survives even a cyclic graph.
 
 A broken register alone after complete collection gives `ERROR` / `COMPLETE`.
+On `read-a`, `/tmp/unknown/repo` gives no behavioral cause in that case:
+the root is unknown and the suffix matches. But no root substitution can
+remove `..` from `/tmp/candidate-cold-a/../repo`, change `other` to `repo`
+in `/tmp/candidate-cold-a/other` or drop `sub` from `/tmp/unknown/sub/repo`.
+Each gives `FAIL` / `COMPLETE`, `cold/read-a: trace divergence` and
+`cold: invalid allocation register` with `compared=false`. Fix the path and
+restore the observer's allocation record.
 An extra `read-again` on that valid graph still gives `FAIL` with the register
 fault: counting requests and checking dependencies need no allocation mapping.
 Likewise a frozen `cold/publish: repeated` covers one extra merge after
@@ -193,7 +204,9 @@ result and `compared=false`. No parity or promotion follows.
 ## Delivery gate
 
 [#542](https://github.com/TrebuchetDynamics/bloodorbi/issues/542) corrects
-#37. Hold #38 until the capture and overlap controls above are verified on
+#37. [#545](https://github.com/TrebuchetDynamics/bloodorbi/issues/545) covers
+conflicting completions and literal path violations with a faulty register.
+Hold #38 until the capture and overlap controls above are verified on
 the final head with both [native checks](../verification.md), independent
 review and confirmed merge. Changing capture identity requires a separate
 reviewed decision, an independent freshness witness and both replay controls.
