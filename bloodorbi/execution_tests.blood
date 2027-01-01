@@ -651,13 +651,18 @@ test "execution: concurrent broker turns need uniquely attributable engine termi
     }
 }
 
-priv fn mixed_turns(first: u64, distinct: bool) -> Recording {
+priv fn overlapping_turns(engine: Identifier, broker: Identifier) -> Recording {
     let r = Recording { current: assignment() }
-    let engine = if distinct { Identifier.Id(10) } else { Identifier.NoId }
-    let broker = if distinct { Identifier.Id(11) } else { Identifier.NoId }
     emit(mut r, Capture { request_id: engine, ..receipt(1, .Engine) }, "start")
     emit(mut r, Capture { operation: 2, request_id: broker, ..receipt(2, .Broker) }, "submitted")
     emit(mut r, Capture { operation: 2, request_id: broker, ..reply(3, 2) }, "usable")
+    r
+}
+
+priv fn mixed_turns(first: u64, distinct: bool) -> Recording {
+    let engine = if distinct { Identifier.Id(10) } else { Identifier.NoId }
+    let broker = if distinct { Identifier.Id(11) } else { Identifier.NoId }
+    let r = overlapping_turns(engine, broker)
     for op in [first, 3 - first] {
         let id = if op == 1 { engine } else { broker }
         emit(mut r, Capture { operation: op, request_id: id, ..receipt(r.events.len() + 1, .Engine) }, "terminal")
@@ -681,6 +686,106 @@ test "execution: distinct request IDs separate concurrent engine and broker turn
     for first in [1u64, 2] {
         let r = mixed_turns(first, true)
         assert evidence_gap(r) == .None && count_fact(r, .Terminal(.Complete)) == 2
+    }
+}
+
+test "execution: rejected terminals freeze only linked outstanding writes in either order" {
+    for linked in [false, true] {
+        for first in [1u64, 2] {
+            let r = overlapping_turns(.NoId, .NoId)
+            emit(mut r, Capture { operation: 3, ..receipt(4, .Controller) }, "effect-required")
+            for op in [first, 3 - first] {
+                emit(mut r, Capture { operation: op, parents: if linked { [4] } else { [] },
+                    ..receipt(r.events.len() + 1, .Engine) }, "terminal")
+            }
+            emit(mut r, Capture { operation: 3, ..receipt(7, .Observer) }, "effect-verified")
+            emit(mut r, receipt(8, .Supervisor), "exit:0")
+            emit(mut r, receipt(9, .Supervisor), "cleanup")
+            assert count_fact(r, .Submitted) == 1 && count_fact(r, .Terminal(.Complete)) == 0
+            assert has_fact(r, 3, .EffectVerified) && r.events[2].delivery == .Normalized
+            let expected = if linked { EngineFailure.UnknownOutcome } else { EngineFailure.Partial }
+            assert evidence_gap(r) == .Some(expected)
+            for i in 4..6 {
+                assert r.events[i].fact == .Terminal(.Complete) && r.events[i].failure == .Some(expected)
+            }
+        }
+    }
+}
+
+test "execution: unattributed terminals preserve native order but invalid captures cannot bridge a gap" {
+    let turns = Recording { current: assignment() }
+    emit(mut turns, Capture { request_id: .Id(10), native_sequence: .Some(1), ..receipt(1, .Engine) }, "start")
+    emit(mut turns, Capture { operation: 2, ..receipt(2, .Broker) }, "submitted")
+    emit(mut turns, Capture { operation: 2, ..reply(3, 2) }, "usable")
+    emit(mut turns, Capture { operation: 2, request_id: .Id(11), native_sequence: .Some(2), ..receipt(4, .Engine) }, "start")
+    emit(mut turns, Capture { operation: 3, ..receipt(5, .Controller) }, "effect-required")
+    for first in [2u64, 1] {
+        let r = turns.clone()
+        for (op, counter) in [(first, 3u64), (3 - first, 4)] {
+            emit(mut r, Capture { operation: op, request_id: .Id(op + 9), parents: if op == 1 { [5] } else { [] },
+                native_sequence: .Some(counter), ..receipt(r.events.len() + 1, .Engine) }, "terminal")
+        }
+        emit(mut r, Capture { operation: 3, ..receipt(8, .Observer) }, "effect-verified")
+        emit(mut r, receipt(9, .Supervisor), "exit:0")
+        emit(mut r, receipt(10, .Supervisor), "cleanup")
+        assert count_fact(r, .Submitted) == 1 && count_fact(r, .Terminal(.Complete)) == 0
+        assert has_fact(r, 3, .EffectVerified) && evidence_gap(r) == .Some(.UnknownOutcome)
+        for i in 5..7 {
+            let e = r.events[i]
+            let expected = if e.capture.operation == 1 { EngineFailure.UnknownOutcome } else { EngineFailure.Partial }
+            assert e.delivery == .Conflict && e.failure == .Some(expected)
+        }
+    }
+    let third = Capture { operation: 2, request_id: .Id(11), native_sequence: .Some(3), ..receipt(6, .Engine) }
+    for invalid in [Capture { key: EngineKey { lease: 99, ..assignment() }, ..third.clone() },
+                    Capture { synthesized: true, ..third.clone() }, Capture { event_id: .Id(1), ..third.clone() },
+                    Capture { parents: [6], ..third.clone() }, Capture { native_sequence: .Some(5), ..third.clone() }] {
+        let r = turns.clone()
+        emit(mut r, invalid, "terminal")
+        emit(mut r, Capture { request_id: .Id(10), parents: [5], native_sequence: .Some(4), ..receipt(7, .Engine) }, "terminal")
+        assert r.events[6].delivery == .Gap && r.events[6].failure == .Some(.Partial)
+    }
+    emit(mut turns, third, "terminal")
+    emit(mut turns, third, "terminal")
+    emit(mut turns, Capture { request_id: .Id(10), parents: [5], native_sequence: .Some(5), ..receipt(8, .Engine) }, "terminal")
+    assert turns.events[6].delivery == .Duplicate && turns.events[7].delivery == .Gap
+    assert turns.events[7].failure == .Some(.Partial)
+}
+
+test "execution: foreign and invalid terminal captures cannot establish causal links" {
+    let r = overlapping_turns(.NoId, .NoId)
+    emit(mut r, Capture { operation: 3, ..receipt(4, .Controller) }, "effect-required")
+    emit(mut r, Capture { key: EngineKey { lease: 99, ..assignment() }, parents: [4], ..receipt(5, .Engine) }, "terminal")
+    emit(mut r, Capture { synthesized: true, parents: [4], ..receipt(6, .Engine) }, "terminal")
+    emit(mut r, Capture { parents: [4, 7], ..receipt(7, .Engine) }, "terminal")
+    emit(mut r, Capture { event_id: .Id(1), parents: [4], ..receipt(8, .Engine) }, "terminal")
+    emit(mut r, Capture { operation: 3, ..receipt(9, .Observer) }, "effect-verified")
+    emit(mut r, receipt(10, .Supervisor), "exit:0")
+    emit(mut r, receipt(11, .Supervisor), "cleanup")
+    assert r.events[4].delivery == .Stale && r.events[4].failure == .None
+    assert r.events[5].delivery == .Bad && r.events[6].delivery == .Gap && r.events[7].delivery == .Conflict
+    assert evidence_gap(r) == .Some(.Partial) && count_fact(r, .Terminal(.Complete)) == 0
+}
+
+test "execution: separate engine IDs cannot bind an ambiguous broker send in either order" {
+    for broker in [Identifier.Id(11), .NoId, .Id(10)] {
+        for first in [2u64, 1] {
+            let r = overlapping_turns(.Id(10), broker)
+            emit(mut r, Capture { operation: 2, request_id: .Id(11), ..receipt(4, .Engine) }, "start")
+            for op in [first, 3 - first] {
+                emit(mut r, Capture { operation: op, request_id: .Id(op + 9), ..receipt(r.events.len() + 1, .Engine) }, "terminal")
+            }
+            emit(mut r, receipt(7, .Supervisor), "exit:0")
+            emit(mut r, receipt(8, .Supervisor), "cleanup")
+            assert count_fact(r, .Submitted) == 1 && count_fact(r, .Started) == 2
+            assert r.events[2].delivery == .Normalized
+            if broker != .Id(11) {
+                assert evidence_gap(r) == .Some(.Partial)
+                assert count_fact(r, .Terminal(.Complete)) == 0
+            } else {
+                assert evidence_gap(r) == .None && count_fact(r, .Terminal(.Complete)) == 2
+            }
+        }
     }
 }
 

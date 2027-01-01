@@ -70,7 +70,11 @@ priv struct Observation {
 }
 
 @derive(Eq)
-priv struct Recording { priv current: EngineKey, priv events: Vec<Observation> = [] }
+priv struct Recording {
+    priv current: EngineKey, priv events: Vec<Observation> = [],
+    // Journal positions valid for capture ordering only, never settlement.
+    priv unattributed_terminals: Set<u64> = Set.new<u64>()
+}
 
 
 // Synthetic projections only. No vendor protocol or free-text interpretation.
@@ -229,12 +233,13 @@ priv fn classify(r: Recording, e: Observation) -> Delivery {
     for prior in r.events {
         if prior.delivery == .Stale { continue }
         let p = prior.capture
-        if prior.delivery == .Normalized {
+        let ordered = prior.delivery == .Normalized || r.unattributed_terminals.contains(prior.sequence)
+        if ordered {
             elapsed = p.monotonic_ns
             if prior.fact is .Exit(_) | .Signal(_) { exited = true }
         }
         if p.source != c.source || p.channel != c.channel { continue }
-        if prior.delivery == .Normalized && p.native_sequence is .Some(n) { last = .Some(n) }
+        if ordered && p.native_sequence is .Some(n) { last = .Some(n) }
         if same_record(c, p) {
             // A matching bounded prefix is not proof of identical full records.
             if !dropped && c.key == p.key && c.operation == p.operation && c.event_id == p.event_id && c.request_id == p.request_id &&
@@ -327,10 +332,7 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
     }
     // Delivery opens the next turn; a later start or ack may confirm it, not vice versa.
     if fact == .FollowUp(.Delivered) && engine_turn(r, op) { return .Conflict }
-    if fact is .Started | .Ack | .FollowUp(.Delivered) | .Terminal(_) {
-        let terminal = fact is .Terminal(_)
-        if ambiguous_turn(r, c, terminal) { return if terminal && !engine_turn(r, op) { .Gap } else { .Conflict } }
-    }
+    if fact is .Started | .Ack | .FollowUp(.Delivered) && ambiguous_turn(r, c, false) { return .Conflict }
     // A controller operation may contain both tool and model activity. Match
     // native requests within each pair, never against the other activity.
     for prior in r.events {
@@ -349,12 +351,12 @@ priv fn lifecycle(r: Recording, c: Capture, fact: EngineFact, exited: bool) -> D
 }
 
 // Concurrent turns sharing a producer epoch require distinct native IDs.
-priv fn overlaps_request(c: Capture, p: Capture) -> bool {
-    p.request_id == .NoId || c.request_id == .NoId || p.request_id == c.request_id
+priv fn overlaps_request(a: Identifier, b: Identifier) -> bool {
+    a == .NoId || b == .NoId || a == b
 }
 
 priv fn indistinguishable(c: Capture, p: Capture) -> bool {
-    p.source == c.source && p.channel == c.channel && overlaps_request(c, p)
+    p.source == c.source && p.channel == c.channel && overlaps_request(c.request_id, p.request_id)
 }
 
 priv fn engine_turn(r: Recording, op: u64) -> bool {
@@ -363,19 +365,26 @@ priv fn engine_turn(r: Recording, op: u64) -> bool {
 
 priv fn ambiguous_turn(r: Recording, c: Capture, terminal: bool) -> bool {
     let closed = Set.new<u64>()
+    let send: Option<Identifier> = .None
     for e in r.events {
-        if e.delivery == .Normalized && e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
+        if e.delivery != .Normalized { continue }
+        if e.fact is .Terminal(_) { closed.insert(e.capture.operation) }
+        if terminal && e.fact == .Submitted && e.capture.operation == c.operation {
+            // One operation cannot identify two physical sends.
+            if send != .None { return true }
+            send = .Some(e.capture.request_id)
+            if e.capture.request_id != c.request_id && !engine_turn(r, c.operation) { return true }
+        }
     }
     for e in r.events {
         if e.delivery != .Normalized || !(e.fact is .Started | .Ack | .FollowUp(.Delivered) | .Submitted) { continue }
         let p = e.capture
-        // Even a started turn's terminal could belong to another open broker
-        // send. Compare across producers before either operation can close.
-        if terminal && e.fact == .Submitted {
-            if p.operation == c.operation {
-                if p.request_id != c.request_id && !engine_turn(r, c.operation) { return true }
-            } else if !closed.contains(p.operation) && overlaps_request(c, p) { return true }
-        } else if p.operation != c.operation && !closed.contains(p.operation) && indistinguishable(c, p) { return true }
+        if p.operation == c.operation || closed.contains(p.operation) { continue }
+        // Check both directions before either turn can close. The engine ID
+        // cannot replace a missing or competing ID on this turn's broker send.
+        if send is .Some(id) && overlaps_request(id, p.request_id) { return true }
+        if terminal && e.fact == .Submitted && overlaps_request(c.request_id, p.request_id) { return true }
+        if indistinguishable(c, p) { return true }
     }
     false
 }
@@ -443,7 +452,6 @@ priv fn failure_at(r: Recording, e: Observation) -> Option<EngineFailure> {
         .Response(.Usable) => .None,
         .Denied | .Refusal | .Response(_) | .Steer(.Rejected) | .FollowUp(.Rejected) => .Some(.Refused),
         .TransportLoss | .Interrupted => .Some(.UnknownOutcome),
-        .Terminal(_) if terminal_outstanding(r, e.capture) => .Some(.UnknownOutcome),
         .Exit(code) if code != 0 => .Some(.Partial),
         .Signal(_) | .Terminal(.Failed) | .Terminal(.Cancelled) => .Some(.Partial),
         .Terminal(.Complete) if has_fact(r, op, .CancelRequest) ||
@@ -469,7 +477,14 @@ priv fn observe(mut r: Recording, c: Capture, chunks: [Vec<u8>]) {
         fact, delivery: .Bad, clock_regressed: !r.events.is_empty() && c.utc_ns < r.events[r.events.len() - 1].capture.utc_ns
     }
     e.delivery = classify(r, e)
-    e.failure = failure_at(r, e)
+    // Only a validated terminal can witness a causal boundary. Ambiguity
+    // prevents settlement, but cannot erase a pending effect at that boundary.
+    let boundary = e.delivery == .Normalized && fact is .Terminal(_)
+    if boundary && ambiguous_turn(r, c, true) {
+        r.unattributed_terminals.insert(e.sequence)
+        e.delivery = if engine_turn(r, c.operation) { .Conflict } else { .Gap }
+    }
+    e.failure = if boundary && terminal_outstanding(r, c) { .Some(.UnknownOutcome) } else { failure_at(r, e) }
     r.events.push(move e)
 }
 

@@ -33,7 +33,7 @@ git status --porcelain
 ```
 
 Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
-40 native tests executed and passed (three CLI and 37 execution, none skipped
+44 native tests executed and passed (three CLI and 41 execution, none skipped
 or refused), an ELF 64-bit x86-64 executable and `Native CLI smoke passed`.
 The CLI tests call `main`
 with Blood's test argument and capture layers. The shell only drives tools and
@@ -72,7 +72,7 @@ From the root after bootstrap:
 (cd bloodorbi && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'execution:')
 ```
 
-Expect 37 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
+Expect 41 executed and passed. This is the package-local [execution v1](architecture/execution.md#operation-contract)
 seam, not a CLI command or an engine trial. Start a `Recording` with the
 controller's current key. Call `observe` once per sealed record, including
 rejected and truncated records. The controller supplies `Capture`, **not**
@@ -94,6 +94,12 @@ submission by request ID (or `NoId` for one exclusive turn).
 An ID-less engine turn and a competing ID-less submission leave a `Partial`
 gap in either terminal order. Operation labels cannot resolve the ambiguity;
 the journal retains both terminals and still counts the physical submission.
+Even if the engine starts turn 1 with ID 10 and then starts turn 2 with ID 11
+**after** the ID-less send and usable reply for turn 2, closing turn 2 first
+cannot resolve the overlap. Both orders still give `Partial`. The same is
+true if the submission and reply carry ID 10, which collides with turn 1.
+With ID 11 on both the submission and reply, both matching terminals count
+in either order and this replay has no gap.
 
 Queued steering and follow-ups require matching dispositions before exit.
 Queue a follow-up on a distinct operation. For ID-less turns, wait for the
@@ -107,11 +113,21 @@ record for authority or restore evidence. Parents name earlier journal positions
 Validated pairs also carry dependencies: a tool result depends on its start
 without requiring a redundant native parent. A terminal records `UnknownOutcome`
 if its operation or a causal ancestor's operation still has an unverified
-required write, a running tool or an open
-model request. Unrelated work may finish independently before process exit.
-Later readback cannot erase a gap at either boundary. Match a required write
-and its readback by operation and request ID (including `NoId`). Native
-counters order one producer/channel only; UTC may regress.
+required write, a running tool or an open model request. This holds even
+when ambiguous attribution prevents terminal credit. In the ID-less replay,
+link both terminals to a pending write on operation 3: either arrival order
+leaves `UnknownOutcome` after readback. With no links, the unrelated write
+can finish before exit and the gap stays `Partial`. Foreign or invalid
+captures cannot establish these links. Later readback cannot erase a gap at
+either boundary. Match a required write and its readback by operation and
+request ID (including `NoId`).
+
+Native counters order one producer/channel only; UTC may regress. A valid
+but unattributable terminal occupies its counter without settling a turn.
+With engine starts 10 and 11 at counters 1 and 2 and the ID-less send between
+them, link **only turn 1** to a pending write. Terminals at counters 3 and 4
+leave `UnknownOutcome` in either order, even when turn 2 arrives first.
+Invalid captures cannot fill a missing counter.
 
 Synthetic examples for one fact: `v1 tool-start`, `{"v":1,"event":"tool-start"}`
 plus LF, or that JSON prefixed with `data: ` and followed by two LFs. Split
@@ -236,7 +252,7 @@ conformance result.
   reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
 
 To prove failure propagation after bootstrap, run this separate negative
-control. Expect exit **1**, `2 != 0`, 39 passed and one failed, before the
+control. Expect exit **1**, `2 != 0`, 43 passed and one failed, before the
 release build. Only the disposable copy is changed and discarded.
 
 ```sh
