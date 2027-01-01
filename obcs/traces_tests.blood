@@ -486,3 +486,128 @@ test "trace: joining independently collected arms checks physical custody again"
     assert !result.compared && result.candidate.report.result == "ERROR"
     assert result.candidate.report.ledger.faults.contains("overlapping arm evidence")
 }
+
+test "trace: damaged completion still consumes its capture across attempts" {
+    for fresh in [true, false] {
+        let series = new_series()
+        let original = sample("candidate", "cold")
+        original.run.binding.instance = "wrong"
+        let first = collect_arm(mut series, gate_manifest(), PROFILE, gate_binding("candidate"), [], "finished", "observed",
+            [original.clone()])?
+        let damaged = judge(gate_spec(), first, "candidate")
+        assert damaged.report.result == "ERROR" && damaged.report.evidence == "INCONCLUSIVE"
+        assert damaged.report.ledger.observations.len() == 2 && damaged.modes.is_empty()
+        let binding = Binding { attempt: "second", instance: "new-copy", ..gate_binding("candidate") }
+        let samples: Vec<Sample> = [sample("candidate", "cold"), sample("candidate", "warm")]
+        samples[1].register = original.register.clone()
+        samples[1].raw = original.raw.clone()
+        for s in mut samples {
+            s.run.binding = binding.clone()
+            let tape = std.json.decode<Tape>(s.raw)?
+            tape.binding = binding.clone()
+            tape.mode = s.run.mode.clone()
+            if tape.mode == "cold" || fresh {
+                tape.handle = "new-${tape.mode}"
+                s.register.handle = tape.handle.clone()
+            }
+            s.raw = std.json.encode(tape)
+            for frame in mut s.receipts {
+                let o = std.json.decode<Receipt>(frame)?
+                o.binding = binding.clone()
+                o.observation = "new-${o.sequence}"
+                frame = std.json.encode(o)
+            }
+        }
+        let second = collect_arm(mut series, gate_manifest(), PROFILE, binding, [], "finished", "observed", samples)?
+        let left = synthetic(mut series, "reference", sample("reference", "cold"), sample("reference", "warm"))?
+        let pair = compare_traces(gate_spec(), left, second)
+        let report = pair.candidate.report.clone()
+        assert report.ledger.observations.len() == 4 && report.causes.is_empty()
+        if fresh { assert pair.compared && report.result == "PASS" }
+        else {
+            assert report.result == "ERROR" && report.evidence == "INCONCLUSIVE"
+            assert !pair.compared && pair.candidate.modes.len() == 1
+            assert report.ledger.faults == ["reused tape"]
+        }
+    }
+}
+
+test "trace: contract error cannot lend coverage to a broken tape" {
+    let spec = gate_spec()
+    spec.version = "causal-v2"
+    let cold = sample("candidate", "cold")
+    cold.raw = "broken"
+    cold.receipts[0] = cold.receipts[0].replace("once-after", "absent")
+    let series = new_series()
+    let arm = synthetic(mut series, "candidate", cold, sample("candidate", "warm"))?
+    let report = judge(spec, arm, "candidate").report
+    assert report.result == "ERROR" && report.evidence == "INCONCLUSIVE" && report.causes.is_empty()
+    assert report.ledger.faults.contains("invalid trace contract or arm") && report.ledger.faults.contains("cold: malformed tape")
+    assert report.ledger.observations[0].actual == "absent"
+    cold.receipts[1] = cold.receipts[1].replace("absent", "seen")
+    let other = new_series()
+    let positive = judge(spec, synthetic(mut other, "candidate", cold, sample("candidate", "warm"))?, "candidate")
+    assert positive.report.result == "FAIL" && positive.report.causes == ["cold/protect: seen"]
+}
+
+test "trace: invalid allocation register cannot mask a duplicate request" {
+    let cold = sample("candidate", "cold")
+    let t = std.json.decode<Tape>(cold.raw)?
+    let extra = Step { id: "read-again", ..t.events[1].clone() }
+    t.events.push(extra)
+    cold.raw = std.json.encode(t)
+    cold.register.names[0].field = "actor"
+    let pair = paired(cold)?
+    let report = pair.candidate.report.clone()
+    assert !pair.compared && report.result == "FAIL" && report.evidence == "COMPLETE"
+    assert report.causes == ["cold/read-again: trace divergence"]
+    assert report.ledger.faults == ["cold: invalid allocation register"]
+}
+
+test "trace: shared direct reversal does not hide a transitive reversal" {
+    let series = new_series()
+    let arms = Vec.new<TraceArm>()
+    for role in ["reference", "candidate"] {
+        let cold = sample(role, "cold")
+        let t = std.json.decode<Tape>(cold.raw)?
+        swap(mut t.events, 5, 6)
+        if role == "candidate" { swap(mut t.events, 4, 5) }
+        cold.raw = std.json.encode(t)
+        cold.receipts[0] = cold.receipts[0].replace("once-after", "before")
+        arms.push(synthetic(mut series, role, cold, sample(role, "warm"))?)
+    }
+    let pair = compare_traces(gate_spec(), arms[0], arms[1])
+    assert pair.compared && pair.delta == ["cold/publish"] && pair.first == ["cold/publish"]
+    assert pair.reference.report.causes.contains("cold/publish: before")
+    assert pair.candidate.report.causes.contains("cold/publish: before")
+    let replay = compare_traces(gate_spec(), arms[0], arms[1])
+    assert replay.delta == pair.delta && replay.first == pair.first
+}
+
+test "trace: frozen repeat does not excuse a merge before verification" {
+    let profile = r#"{"name":"linux","host":"offline","defect_mode":"cold","defect_assertion":"publish","defect_outcome":"repeated"}"#
+    let spec = gate_spec()
+    spec.scope.profile_sha256 = sha(profile)
+    for early in [false, true] {
+        let series = new_series()
+        let cold = scoped_sample("reference", "cold", spec.scope)
+        let t = std.json.decode<Tape>(cold.raw)?
+        let extra = Step { id: "again", ..t.events[6].clone() }
+        if early { extra.parents = ["start"] }
+        t.events.push(extra)
+        if early {
+            swap(mut t.events, 6, 7)
+            swap(mut t.events, 5, 6)
+        }
+        cold.raw = std.json.encode(t)
+        cold.receipts[0] = cold.receipts[0].replace("once-after", "repeated")
+        let arm = collect_arm(mut series, gate_manifest(), profile, gate_binding("reference"), [], "finished", "observed",
+            [cold, scoped_sample("reference", "warm", spec.scope)])?
+        let report = judge(spec, arm, "reference").report
+        assert report.ledger.faults.is_empty() && report.causes.contains("cold/publish: repeated")
+        if early {
+            assert report.result == "UNEXPECTED REFERENCE FAILURE"
+            assert report.causes.contains("cold/again: before verify")
+        } else { assert report.result == "EXPECTED REFERENCE FAILURE" && report.causes.len() == 1 }
+    }
+}

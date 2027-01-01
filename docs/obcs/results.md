@@ -96,7 +96,8 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 15 executed and passed. These [controls](../../obcs/traces_tests.blood)
+Expect 20 executed and passed (56 in the full native OBCS suite).
+These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
 qualification campaign. `two-assignments` (P2 revision 1, J2 reconciliation)
@@ -126,6 +127,11 @@ clock values. The reference description is not the expected event graph.
    synthetic input here, not authentication or a cross-process replay store.
    A second delivery of the same frame in its mode or of the identical
    sample is harmless. Require distinct handles even for identical actions.
+   A registered handle is spent on collection, not on successful validation.
+   For example, a wrong cold completion instance gives no coverage but still
+   consumes the handle. Reusing it for warm on a new attempt with fresh
+   receipts gives `ERROR` / `INCONCLUSIVE`, not a comparison. A genuinely
+   fresh capture with its own handle can pass.
    On `stale observation`, `reused tape` or `tape identity mismatch`, restore
    custody and collect fresh evidence; never rewrite an arm or mode.
    A rejected tape cannot establish coverage or prove absence, even if the
@@ -157,7 +163,10 @@ clock values. The reference description is not the expected event graph.
    `changed` lists each arm's divergent IDs. `first` retains **all** minimal
    ones under the frozen dependencies (observed parents for extras), sorted
    for display. When `compared` is true the pair also lists mode-qualified
-   differences and their frontier. Replay `compare_traces` on the same
+   differences and their frontier. Compare reversed prerequisites transitively:
+   `return,publish,verify` and `publish,return,verify` both violate verification,
+   but only the latter publishes before `return`. `cold/publish` appears in
+   both `delta` and `first`. Replay `compare_traces` on the same
    originals, not a regenerated expectation. An empty difference is not a
    verdict: two forbidden writes can agree and still fail both arms.
 
@@ -166,12 +175,28 @@ verify and merge at the same instant gives `FAIL`, `cold/publish: before`;
 restore the verification fence and rerun. A missing leaf on a complete tape
 is a failure; a missing tape (`trace=false`, empty raw input) alone is
 `BLOCKED` / `INCONCLUSIVE`. An unchecked mandatory predicate is `ERROR`.
-A broken register after complete collection gives `ERROR` / `COMPLETE`.
-A separately witnessed write survives even a cyclic graph. With no candidate,
+An invalid contract does not bypass tape validation: a malformed cold tape
+and `publish: absent` still give `ERROR` / `INCONCLUSIVE`, not an omission.
+A separately witnessed write survives even a cyclic graph.
+
+A broken register alone after complete collection gives `ERROR` / `COMPLETE`.
+An extra `read-again` on that valid graph still gives `FAIL` with the register
+fault: counting requests and checking dependencies need no allocation mapping.
+Likewise a frozen `cold/publish: repeated` covers one extra merge after
+verification, not one before it. Even if `again` names only `start` as parent,
+`cold/again: before verify` makes the repeat an `UNEXPECTED REFERENCE FAILURE`.
+
+With no candidate,
 supply `not-run`, `candidate not available`, no samples: retain the reference
 result and `compared=false`. No parity or promotion follows.
 
 ## Delivery gate
+
+[#542](https://github.com/TrebuchetDynamics/bloodorbi/issues/542) corrects
+#37. Hold #38 until the capture and overlap controls above are verified on
+the final head with both [native checks](../verification.md), independent
+review and confirmed merge. Changing capture identity requires a separate
+reviewed decision, an independent freshness witness and both replay controls.
 
 #37 run/attempt `b0625255`, Generation Zero, base
 `d516ff175437e40bdd08373aa092669cf9b1fedd`, model/cost unknown. #34
