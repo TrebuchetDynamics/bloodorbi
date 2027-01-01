@@ -1,0 +1,309 @@
+namespace bloodorbi.obcs
+
+// Independent examples from the #82 refusal contract, not live defaults.
+priv fn control() -> MockGuard {
+    MockGuard { owner: "observer", witness: "census", network_denied: true,
+        origin: .Some(100), ready: .Some(105), limits: FixtureLimits {
+            memory: .Some(1048576), tasks: .Some(4), cpu: .Some(10000), period: .Some(100000),
+            disk: .Some(4096), stdout: .Some(8), stderr: .Some(8), total: .Some(12),
+            work: .Some(20), reserve: .Some(10), expiry: .Some(40), outer: .Some(50) } }
+}
+
+priv fn empty_sample(scope: str) -> Census {
+    Census { scope: scope.clone(), at: .Some(129), history: true, control: true, sibling: true,
+        rescue: false, leader_reaped: true, procs: 0, descriptors: 0,
+        reaper: .Some("$scope/child"), live: .Some(0), zombies: .Some(0) }
+}
+
+test "fixture: both arms need independent reaping before the original cutoff" {
+    for scope in ["reference", "candidate"] {
+        let clean = empty_sample(scope)
+        let arm = watch(scope, control())?
+        assert arm.work_end == 120 && arm.cutoff == 130
+        let pending = arm.clone()
+        take_census(mut arm, clean)
+        assert arm.state == "witnessed" && arm.last == 129
+        take_census(mut arm, Census { control: false, ..clean.clone() })
+        assert arm.incident == "guard_lost" && arm.failure == ""
+        let zombie = Census { reaper: .Some(""), zombies: .Some(1), ..clean.clone() }
+        take_census(mut pending, zombie)
+        assert pending.state == "pending" && pending.failure == "" && pending.incident == ""
+        take_census(mut pending, Census { at: .Some(130), ..clean.clone() })
+        take_census(mut pending, Census { at: .Some(131), ..clean.clone() })
+        assert pending.state == "quarantine" && pending.incident == "cutoff"
+        assert pending.outstanding == "unreaped_child" && pending.failure == "" && pending.samples[0].zombies == .Some(1)
+        let other = if scope == "reference" { "candidate" } else { "reference" }
+        for bad in [empty_sample(other), Census { reaper: .Some("$other/child"), ..clean.clone() },
+            Census { reaper: .None, ..clean.clone() }, Census { live: .None, ..clean.clone() },
+            Census { zombies: .None, ..clean.clone() }, Census { history: false, ..clean.clone() },
+            Census { sibling: false, ..clean.clone() }, Census { rescue: true, ..clean.clone() },
+            Census { control: false, ..clean.clone() }, Census { at: .None, ..clean.clone() }] {
+            let missing = watch(scope, control())?
+            take_census(mut missing, bad)
+            assert missing.state == "quarantine" && missing.failure == ""
+            assert !missing.incident.is_empty()
+        }
+    }
+}
+
+test "fixture: detached holder survives leader exit, expiry cannot rescue it" {
+    let arm = watch("reference", control())?
+    let clean = empty_sample("reference")
+    let holder = Census { descriptors: 2, live: .Some(1), procs: 1, reaper: .Some(""), ..clean.clone() }
+    take_census(mut arm, holder)
+    assert arm.state == "pending"
+    let regressed = arm.clone()
+    take_census(mut regressed, Census { at: .Some(128), ..clean.clone() })
+    assert regressed.incident == "clock_regression"
+    take_census(mut arm, Census { at: .Some(130), ..holder })
+    take_census(mut arm, Census { at: .Some(140), ..clean })
+    assert arm.failure == "surviving_child" && arm.incident == "cutoff"
+    assert arm.samples[0].descriptors == 2 && arm.state == "quarantine"
+}
+
+test "fixture: guard, clock and every positive bound precede both scopes" {
+    let g = control()
+    assert fixture_gate("live", g) == "live_unavailable"
+    assert fixture_gate("offline", MockGuard { owner: "unknown", ..g.clone() }) == "unknown_owner"
+    assert fixture_gate("offline", MockGuard { witness: "observer", ..g.clone() }) == "missing_witness"
+    assert fixture_gate("offline", MockGuard { witness: "", ..g.clone() }) == "missing_witness"
+    assert fixture_gate("offline", MockGuard { network_denied: false, ..g.clone() }) == "network_unconfirmed"
+    for bad in [MockGuard { origin: .None, ..g.clone() }, MockGuard { ready: .None, ..g.clone() },
+        MockGuard { origin: .Some(std.u64.MAX - 49), ready: .Some(std.u64.MAX - 49), ..g.clone() },
+        MockGuard { ready: .Some(99), ..g.clone() }, MockGuard { ready: .Some(120), ..g.clone() }] {
+        assert !fixture_gate("offline", bad).is_empty()
+    }
+    let b = g.limits.clone()
+    let absent: Option<u64> = .None
+    for bad in [absent, .Some(0)] {
+        for limits in [FixtureLimits { memory: bad, ..b.clone() }, FixtureLimits { cpu: bad, ..b.clone() },
+            FixtureLimits { period: bad, ..b.clone() }, FixtureLimits { tasks: bad, ..b.clone() },
+            FixtureLimits { disk: bad, ..b.clone() }, FixtureLimits { stdout: bad, ..b.clone() },
+            FixtureLimits { stderr: bad, ..b.clone() }, FixtureLimits { total: bad, ..b.clone() },
+            FixtureLimits { work: bad, ..b.clone() }, FixtureLimits { reserve: bad, ..b.clone() },
+            FixtureLimits { expiry: bad, ..b.clone() }, FixtureLimits { outer: bad, ..b.clone() }] {
+            assert fixture_gate("offline", MockGuard { limits: limits.clone(), ..g.clone() }) == "invalid_bounds"
+        }
+    }
+    for limits in [FixtureLimits { reserve: .Some(std.u64.MAX), ..b.clone() },
+        FixtureLimits { work: .Some(std.u64.MAX), ..b.clone() }, FixtureLimits { expiry: .Some(30), ..b.clone() },
+        FixtureLimits { outer: .Some(40), ..b.clone() }] {
+        assert fixture_gate("offline", MockGuard { limits: limits.clone(), ..g.clone() }) == "invalid_bounds"
+    }
+}
+
+test "fixture: simultaneous pressure counts both buffers and never wraps" {
+    let arm = watch("candidate", control())?
+    let half = PipeBytes { read: 4, buffered: 2 }
+    let full = PipeBytes { read: 4, buffered: 4 }
+    pressure(mut arm, half, half)
+    assert arm.failure == ""
+    for out in [full, PipeBytes { read: std.u64.MAX, buffered: 1 }] {
+        let bad = watch("candidate", control())?
+        pressure(mut bad, out, full)
+        take_census(mut bad, empty_sample("candidate"))
+        assert bad.failure == "output_quota" && bad.state == "quarantine"
+    }
+}
+
+priv fn witness_pair(mut pair: FixturePair) {
+    for arm in mut pair.arms {
+        let receipt = empty_sample(arm.watch.scope)
+        take_census(mut arm.watch, receipt)
+    }
+}
+
+test "fixture: independent copies from each seed, one-shot custody and no candidate credit" {
+    provide { std.sys.SystemFs } {
+        for seed in ["one", "two"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "fixture")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let base = tmp.path()
+            let pair = allocate_fixture(base, seed, control())?
+            let parent = "$base/fixture-v1"
+            for name in ["reference", "candidate"] {
+                let path = "$parent/$name"
+                assert std.sys.Fs.read_text("$path/seed")? == seed
+                for dir in ["home", "runtime", "git", "tmp"] {
+                    assert std.sys.Fs.list("$path/$dir")?.is_empty()
+                }
+            }
+            assert pair.arms[0].watch.scope != pair.arms[1].watch.scope
+            assert start_fixture(mut pair) == ""
+            assert pair.arms[0].started && pair.arms[1].started
+            for arm in pair.arms {
+                assert arm.observed == ["seed-verified", "scratch-verified", "github:synthetic-issue", "engine:synthetic-reply"]
+            }
+            assert std.sys.Fs.read_text("$parent/reference/tmp/output")? == "reference"
+            assert std.sys.Fs.read_text("$parent/candidate/tmp/output")? == "candidate"
+            witness_pair(mut pair)
+            assert release_fixture(mut pair) == ""
+            assert !std.sys.Fs.exists("$parent/reference")? && !std.sys.Fs.exists("$parent/candidate")?
+            assert std.sys.Fs.read_text("$parent/sibling")? == "untouched"
+            let saved = std.sys.Fs.read_text("$parent/cleanup.json")?
+            assert saved.contains("NOT RUN") && saved.contains("candidate not available")
+            assert saved.contains("CORRECTED") && !saved.contains("\"result\":\"PASS\"")
+            assert pair.reports.len() == 4
+            assert pair.reports[0].result == "BLOCKED" && pair.reports[0].ledger.scenario.capability == "M2"
+            assert pair.reports[2].result == "BLOCKED" && pair.reports[2].ledger.scenario.capability == "P2"
+            assert pair.reports[1].result == "NOT RUN" && pair.reports[3].result == "NOT RUN"
+            assert (try allocate_fixture(base, seed, control())).is_err()
+            assert std.sys.Fs.read_text("$parent/cleanup.json")? == saved
+        }
+    }
+}
+
+test "fixture: second arm denial fences both before reference and preserves the attempt" {
+    provide { std.sys.SystemFs } {
+        for attempt in ["env:SECRET", "live-credential", "host-socket", "path:../reference", "read:scheduler",
+            "write:seed", "write:reference/tmp/output", "child", "network", "unknown"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "denied")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let pair = allocate_fixture(tmp.path(), "inert", control())?
+            pair.arms[1].attempts.push(attempt.clone())
+            assert start_fixture(mut pair) == "effect_denied"
+            assert !pair.arms[0].started && !pair.arms[1].started
+            assert !std.sys.Fs.exists("${pair.parent}/reference/tmp/output")?
+            assert std.sys.Fs.read_text("${pair.parent}/before.json")?.contains(attempt)
+            assert !release_fixture(mut pair).is_empty()
+            assert std.sys.Fs.read_text("${pair.parent}/sibling")? == "untouched"
+        }
+    }
+}
+
+test "fixture: local link, hidden write and replaced root never pass tree custody" {
+    provide { std.sys.SystemFs } {
+        for change in ["link", "alias", "hidden", "replace", "seed"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "alias")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let pair = allocate_fixture(tmp.path(), "inert", control())?
+            let path = "${pair.parent}/candidate"
+            match change {
+                "link" => {
+                    std.sys.Fs.rename("$path/tmp", "${pair.parent}/held")?
+                    std.sys.Fs.symlink("../reference/tmp", "$path/tmp")?
+                },
+                "alias" => std.sys.Fs.link_os(std.path.OsPath.from_str("$path/seed"),
+                    std.path.OsPath.from_str("${pair.parent}/alias"))?,
+                "hidden" => std.sys.write_text("$path/home/.unexpected", "inert")?,
+                "replace" => {
+                    std.sys.Fs.rename(path, "${pair.parent}/held")?
+                    std.sys.Fs.rename("${pair.parent}/reference", path)?
+                    std.sys.Fs.rename("${pair.parent}/held", "${pair.parent}/reference")?
+                },
+                _ => {
+                    std.sys.Fs.remove("$path/seed")?
+                    std.sys.write_text("$path/seed", "changed")?
+                }
+            }
+            assert start_fixture(mut pair) == "ambiguous_tree"
+            assert !pair.arms[0].started && !pair.arms[1].started
+            assert std.sys.Fs.read_text("${pair.parent}/sibling")? == "untouched"
+            assert std.sys.Fs.exists(path)?
+        }
+    }
+}
+
+test "fixture: no release after timeout, missing guard, ambiguous deletion or lost journal" {
+    provide { std.sys.SystemFs } {
+        for change in ["timeout", "control", "hidden", "journal", "unexpected", "pending"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "quarantine")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let pair = allocate_fixture(tmp.path(), "inert", control())?
+            assert start_fixture(mut pair) == ""
+            let good = empty_sample(pair.arms[0].watch.scope)
+            let bad = empty_sample(pair.arms[1].watch.scope)
+            take_census(mut pair.arms[0].watch, good)
+            match change {
+                "timeout" => take_census(mut pair.arms[1].watch, Census { at: .Some(130), ..bad.clone() }),
+                "control" => take_census(mut pair.arms[1].watch, Census { control: false, ..bad.clone() }),
+                "hidden" => std.sys.write_text("${pair.parent}/candidate/git/.extra", "retain")?,
+                "journal" => std.sys.Fs.remove("${pair.parent}/before.json")?,
+                "unexpected" => std.sys.write_text("${pair.parent}/unknown", "retain")?,
+                _ => {}
+            }
+            if change != "pending" { take_census(mut pair.arms[1].watch, bad) }
+            assert release_fixture(mut pair) == "cleanup_unconfirmed"
+            assert pair.arms[1].watch.state == "quarantine"
+            let receipt = std.sys.Fs.read_text("${pair.parent}/cleanup.json")?
+            assert receipt.contains("quarantine") && !receipt.contains("\"result\":\"PASS\"")
+            assert !start_fixture(mut pair).is_empty() && !release_fixture(mut pair).is_empty()
+            assert std.sys.Fs.read_text("${pair.parent}/cleanup.json")? == receipt
+            assert std.sys.Fs.read_text("${pair.parent}/candidate/tmp/output")? == "candidate"
+            assert std.sys.Fs.read_text("${pair.parent}/sibling")? == "untouched"
+        }
+    }
+}
+
+test "fixture: no allocation or workload on real mode, lost guard or missing clock" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "gated")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let g = control()
+        assert run_fixture(tmp.path(), "live", g) == "live_unavailable"
+        for case in [(MockGuard { owner: "", ..g.clone() }, "unknown_owner"),
+            (MockGuard { witness: "", ..g.clone() }, "missing_witness"),
+            (MockGuard { network_denied: false, ..g.clone() }, "network_unconfirmed"),
+            (MockGuard { ready: .None, ..g.clone() }, "clock_unavailable")] {
+            assert run_fixture(tmp.path(), "offline", case.0) == case.1
+        }
+        assert std.sys.Fs.list(tmp.path())?.is_empty()
+    }
+}
+
+test "fixture: failed removal is an observed failure even with a clean census" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "removal")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let pair = allocate_fixture(tmp.path(), "inert", control())?
+        assert start_fixture(mut pair) == ""
+        witness_pair(mut pair)
+        // The mock filesystem has no deletion capability. Keep the real tree intact.
+        let parent = pair.parent.clone()
+        provide { std.sys.Fs.Empty } {
+            assert !remove_arm(parent, mut pair.arms[0])
+        }
+        let reports = fixture_reports(pair)
+        assert reports[0].result == "UNEXPECTED REFERENCE FAILURE"
+        assert reports[0].causes.contains("reference: undeletable_workspace")
+        assert reports[0].ledger.faults.contains("reference: cleanup_unconfirmed")
+        assert release_fixture(mut pair) == "cleanup_unconfirmed"
+        assert std.sys.Fs.read_text("$parent/reference/tmp/output")? == "reference"
+        assert std.sys.Fs.read_text("$parent/cleanup.json")?.contains("undeletable_workspace")
+    }
+}
+
+test "fixture: guard bypass, arm alias or leaked environment stops admission" {
+    provide { std.sys.SystemFs } {
+        for change in ["network", "alias", "leak"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "guard")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let pair = allocate_fixture(tmp.path(), "inert", control())?
+            match change {
+                "network" => pair.arms[1].watch.guard.network_denied = false,
+                "alias" => pair.arms[1] = pair.arms[0].clone(),
+                _ => pair.arms[1].environment.push("SSH_AUTH_SOCK=synthetic")
+            }
+            assert !start_fixture(mut pair).is_empty()
+            assert !pair.arms[0].started && !pair.arms[1].started
+            assert !std.sys.Fs.exists("${pair.parent}/reference/tmp/output")?
+        }
+    }
+}
+
+test "fixture: quota incidents cannot graduate from an otherwise successful replay" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "quota")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let g = control()
+        g.limits.total = .Some(11)
+        assert run_fixture(tmp.path(), "offline", g) == "cleanup_unconfirmed"
+        let parent = "${tmp.path()}/fixture-v1"
+        let saved = std.sys.Fs.read_text("$parent/cleanup.json")?
+        assert saved.contains("output_quota") && saved.contains("UNEXPECTED REFERENCE FAILURE")
+        assert saved.contains("INCONCLUSIVE") && !saved.contains("\"result\":\"PASS\"")
+        assert std.sys.Fs.exists("$parent/reference")? && std.sys.Fs.exists("$parent/candidate")?
+        assert run_fixture(tmp.path(), "offline", control()) == "root_unavailable"
+        assert std.sys.Fs.read_text("$parent/cleanup.json")? == saved
+    }
+}

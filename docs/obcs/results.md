@@ -255,3 +255,59 @@ and per-file limit. Hold dependents. Join the PR to the actual tested revision,
 cleanup, independent green CI and review on that head, confirmed merge and
 owner admission. Revalidate changed heads. Closure alone grants nothing;
 [oracle changes](README.md) require a separate reviewed decision.
+
+## Offline fixture boundary
+
+[#33](https://github.com/TrebuchetDynamics/bloodorbi/issues/33) · M2 and P2,
+proposed **CORRECTED**, Generation Zero. After the [native checks](../verification.md#clean-run),
+run the independent evaluator in a fresh, private, stable, single-writer
+directory. This is a local observer exercise, **not OS isolation**. No workload,
+network, environment inheritance into an arm, supervisor or live attestation.
+
+```sh
+set -eu
+umask 077
+reader=$PWD/build/obcs
+scratch=$(mktemp -d "$PWD/.orbi/fixture.XXXXXX")
+(cd "$scratch" && timeout 5 "$reader" fixture offline)
+```
+
+Expect exit 0 and `Synthetic only: two roots cleaned; reference only; candidate NOT RUN; workloads=0`.
+`fixture live` always exits 2 with `Fixture refused: live_unavailable; workloads=0`,
+even after this result. Use `offline`, not another launcher. Repeating in the
+same directory gives `root_unavailable`; never clear a prior run to retry.
+Keep `fixture-v1` private under the delivery's retention rules. Publish only
+the summary. `cleanup_unconfirmed` means quarantine: preserve the tree and
+originals for independent reconciliation. Missing or incomplete records,
+including interrupted setup or journal failure, cannot authorize release.
+The verification script discards only its successful reproducible smoke copy.
+
+- The [allocator](../../obcs/fixtures.blood) creates the parent exclusively.
+  Both arms get the same sealed seed, separate HOME, runtime, Git and temp
+  directories and no other variables. The two peer replies are literals.
+  `before.json` freezes both scopes, clock limits, v1 cases and attempted
+  effects before either scratch write. No caller-supplied path or event is
+  executed. Check exact entries, directory identities, no links, seed and
+  sibling contents before starting and again before removing anything.
+- The [mock guard controls](../../obcs/fixtures_tests.blood) require owner
+  `observer`, independent witness `census`, network denial and all positive
+  bounds. The [#82 example](../decisions/isolation.md#check-the-evidence)
+  uses origin 100, ready 105, work end 120, cutoff 130, self-expiry 140 and
+  outer deadline 150 ns, **not live limits**. Count both streams including
+  buffers. After leader exit the scoped child may still hold two descriptors.
+  Empty `cgroup.procs` and closed pipes at 129 do not settle an unreaped
+  child. Require the matching reaper and independent zero live and zombie
+  counts. A known outstanding child stays pending; missing evidence, lost
+  control, rescue, clock regression or first clean witness at 130 quarantines.
+  A later sample cannot repair it. Keep observed survivors and removal
+  failures separate from missing proof.
+- `teardown.json` preserves both histories before deletion; `cleanup.json`
+  adds the dispositions and attempt reports. `fixture-M2` and `fixture-P2`
+  revision 1 exercise the synthetic boundary only. The public reference
+  limitation is distinct from the proposed predicates. The real reference
+  stays `BLOCKED` on a clean control, the candidate `NOT RUN` because absent.
+  A failed control retains causes and faults, never conformance credit. No
+  operator profile, corrected oracle or qualification is supplied. The #531
+  hold and separate positive study for #42 and #83 remain in force. Require
+  independent technical review and checks on the exact merged delivery before
+  relying on even this offline result.

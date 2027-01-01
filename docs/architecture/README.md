@@ -89,7 +89,10 @@ Env, Fs and Stdio only, and [no dependencies](../../obcs/package.lock).
 [registry_tests.blood](../../obcs/registry_tests.blood) checks coverage and history.
 [results.blood](../../obcs/results.blood) records independent synthetic
 [attempt outcomes](../obcs/results.md); [results_tests.blood](../../obcs/results_tests.blood)
-exercises the ledger without an adapter. [traces.blood](../../obcs/traces.blood)
+exercises the ledger without an adapter. [fixtures.blood](../../obcs/fixtures.blood)
+allocates [offline roots](../obcs/results.md#offline-fixture-boundary) and
+records synthetic teardown; [fixtures_tests.blood](../../obcs/fixtures_tests.blood)
+checks custody, refusals and the independent mock census. [traces.blood](../../obcs/traces.blood)
 compares [scoped causal observations](../obcs/results.md#compare-synthetic-traces);
 [traces_tests.blood](../../obcs/traces_tests.blood) replays synthetic arms only.
 [manifest.blood](../../obcs/manifest.blood)
@@ -271,6 +274,8 @@ bloodorbi/main.blood
 bloodorbi/main_tests.blood
 bloodorbi/package.blood
 bloodorbi/package.lock
+obcs/fixtures.blood
+obcs/fixtures_tests.blood
 obcs/main.blood
 obcs/main_tests.blood
 obcs/manifest.blood
@@ -295,7 +300,7 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood; do
+  for file in obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood; do
     mv "$file" held
     git add -u obcs
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -313,9 +318,9 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require seven
+Expect exit 0 and `Layout and both routes checked`. Require nine
 `Recheck the package inventory` refusals (missing ledger, validator,
-comparator or either of the latter two test files, extra application or suite file). Blood requires ten named
+comparator, fixtures or one of the latter three test files, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
 unapproved input, missing verification, broken file and broken anchor.
@@ -327,7 +332,7 @@ A mismatch or bad original stops the check. Restore the required edge, permit
 step, neutral wording, exact rights table or link target, not the bad example. Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
 expect `OBCS reader smoke passed`, `OBCS inventory smoke passed` and
-`BEQP replay smoke passed`. Run `timeout 10 sh docs/architecture/threat-model.sh`
+`BEQP replay smoke passed` followed by `OBCS offline fixture smoke passed`. Run `timeout 10 sh docs/architecture/threat-model.sh`
 for the separate execution matrix and denial traces.
 
 ### Delivery and admission
