@@ -224,6 +224,7 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected
         faults.push("evidence for unstarted case")
     }
     let traces = Set.new<str>()
+    let missing_traces = Set.new<str>()
     let checked = Set.new<str>()
     let modes = Set.new<str>()
     for i in 0..end.modes.len() {
@@ -245,11 +246,16 @@ priv fn conclude_with(l: Ledger, end: Completion, violations: Vec<str>, rejected
             // Retain the original completion, but a rejected capture cannot
             // establish coverage or prove absence for this mode.
             if m.trace && !rejected.contains(i) { let _ = traces.insert(m.mode.clone()) }
-            else { complete = false }
+            else {
+                complete = false
+                if covered.is_none() { let _ = missing_traces.insert(m.mode.clone()) }
+            }
             if faults.len() != before { complete = false }
         }
         if !found { faults.push("unexpected mode completion") }
     }
+    // Without capture bindings, every matching completion must attest a trace.
+    for mode in missing_traces.items_view() { let _ = traces.remove(mode) }
     let p = l.profile.clone()
     let expected = false
     for o in l.observations {

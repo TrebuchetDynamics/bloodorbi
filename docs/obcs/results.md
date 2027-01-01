@@ -81,6 +81,17 @@ comparator can fail after complete collection: that is **ERROR** with
 | Complete success where a frozen reference defect was expected | **UNEXPECTED REFERENCE PASS**. Retain both observations and request independent review; do not update the oracle. |
 | Complete success with no fault or violation | **PASS** on that arm alone. A positive reference can coexist with a candidate **NOT RUN** (`candidate not available`). |
 
+The standalone ledger has no capture binding for a receipt. To prove absence
+in a mode, at least one completion must match its scope, runner binding and
+mode, and **all** such completions must report a trace. If two cold completions
+disagree, retain both and the original receipts. In either order,
+`duplicate mode completion` gives **ERROR** / **INCONCLUSIVE**, not
+`cold/gate: absent`. A witnessed `cold/deny: seen` or an omission proved by
+a complete warm trace still gives **FAIL** / **INCONCLUSIVE** with the fault.
+Collect a fresh attempt with one completion per mode; do not pick a duplicate.
+The [trace comparator](#compare-synthetic-traces) checks each receipt against
+its originating capture instead.
+
 `repeat_result` compares two complete, fault-free reports for the same freeze
 and arm. Replaying the identical completion is idempotent. Different results
 or failure causes on valid fresh repeats yield **FLAKY**, not last-pass wins.
@@ -96,7 +107,7 @@ proposed **EXTENDED**. After bootstrap, from the repository root:
 (cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'trace:')
 ```
 
-Expect 23 executed and passed (59 in the full native OBCS suite).
+Expect 23 executed and passed (60 in the full native OBCS suite).
 These [controls](../../obcs/traces_tests.blood)
 exercise the [package-local comparator](../../obcs/traces.blood), not a new
 CLI or a candidate. The predecessor's review gate is not a protected
