@@ -53,6 +53,13 @@ before local aliases, check `clang -print-prog-name=ld.lld`, rerun. Missing
 packages, invalid receipts or unavailable CI block evidence, not an engine
 verdict. Never bypass pin verification.
 
+The 240 s storage check allows 90 s for the native frozen offline build and
+120 s for the bsqlite build. If the driver reports
+`bsqlite build (limit 120s): failed (exit 124)`, it exits with 124 before
+bsqlite pass 1. Inspect the build log and elapsed time before rerunning.
+Probe deadlines remain 3 s each for readiness and contention and 5 s per
+setup, info, backup or reader command.
+
 ## Observations and limits
 
 One focused comparison per platform, two fresh fixtures per engine, exit 0,
