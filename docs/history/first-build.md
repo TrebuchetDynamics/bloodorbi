@@ -9,9 +9,9 @@ and who produced the changes remain unknown. No delivery credit or release.
 [Assignment #16](https://github.com/TrebuchetDynamics/bloodorbi/issues/16#issuecomment-8272546650)
 (`I_kwDOWoyXw88AAAABuW9gxw`) · Generation Zero, existing ORBI · run/attempt
 `984325d2` · 2027-01-01 UTC · `TrebuchetDynamics/bloodorbi` (`R_kgDOWoyXww`),
-main frozen at `ba5a5149176336049a5be7a1e2f4aab62901a5dc`. Retrospective,
+main initially frozen at `ba5a5149176336049a5be7a1e2f4aab62901a5dc`. Retrospective,
 pre-suite window [2026-12-31T07:58:51Z, 2026-12-31T08:57:35Z); later
-reports are follow-up. Survival checked through the frozen base.
+reports are follow-up. The comparison below uses the updated #525 base.
 
 ## What landed on 2026-12-31 (UTC)
 
@@ -67,7 +67,7 @@ and example checks, [green](https://github.com/TrebuchetDynamics/bloodorbi/actio
 same tree merged as `42fac03d2016ad46561e0917d6721feb6dcb9b29` at 09:36:53.
 [Construction v1](../research/construction.md) thus postdates #5. No subsequent
 first-parent changes to that protocol, the package, pin or four native scripts
-through the frozen base. Verification docs and CI gained checks, not a revert.
+through the updated base. Verification docs and CI gained checks, not a revert.
 
 ## Reconcile the public evidence
 
@@ -84,7 +84,7 @@ set -eu
 export GIT_NO_REPLACE_OBJECTS=1 GIT_PAGER=cat
 root=1f6b1fb8c31daa46afedbb353d9c252851753255
 end=e29927a9f406f00952830ddcc90210de0c01b4cd
-base=ba5a5149176336049a5be7a1e2f4aab62901a5dc
+base=e3bbd16097de8d98329c6144f823ec038f616900
 R=repos/TrebuchetDynamics/bloodorbi
 mkdir -p .orbi
 t=$(mktemp -d .orbi/proof.XXXXXX)
@@ -265,12 +265,32 @@ classifies gathered facts and [A4](https://github.com/orbi-build/orbi/blob/d8b71
 checks prerequisites. Requiring independent history and pinned compiler bytes
 is **proposed EXTENDED**, not an oracle change or conformance verdict.
 
-[#16 delivery PR #525](https://github.com/TrebuchetDynamics/bloodorbi/pull/525)
-links `984325d2` to the initial tested head `c06c9172ba0f61c9ea3891c1535fe3fc9e19bfa0`
-([green smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53086402655/job/164387680823)).
-That check covers only that head. Record the actual final head, these focused
-results, [native checks](../verification.md), independent head-bound CI and
-raw independent review, merge, tree equality and any reversal.
-The regular job does not run this historical comparison. Reverify any changed
-head. No earlier pass, summary or issue closure releases dependents; only the
-current owner can open a slot after reconciliation.
+## Delivery evidence · #16 only · 2027-01-01 UTC
+
+[PR #525](https://github.com/TrebuchetDynamics/bloodorbi/pull/525) · `984325d2`.
+The [initial smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53086402655/job/164387680823)
+covered `c06c9172ba0f61c9ea3891c1535fe3fc9e19bfa0`. **ODO-0009:** the
+04:34:29 review pass and [subsequent smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53089131371/job/164396339836)
+belong only to `b1d03e45fac214a1f14ba33952b9b36f95acf023`. At 04:42:14,
+absorbing [#526](https://github.com/TrebuchetDynamics/bloodorbi/pull/526) at
+`e3bbd16097de8d98329c6144f823ec038f616900` added an Arch workflow, launcher
+and verification instructions. The combined head was
+`d3a647ec3e94c70fcb6a7a70ed7bce71ceeffab1` (tree `8abdf8e92b471efd8f833392a11bf1bbcfeaec66`).
+
+On that combined head, [Arch Linux / native](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53089910936/job/164398819313)
+and [Blood toolchain / smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53089910947/job/164398819437)
+both passed. `time timeout 900 sh scripts/verify-arch` took 50.339 s
+(`ID=arch`, UID 1000, Clang and LLD 23.1.7). Both logs show Blood 0.0.28,
+3/3 CLI and 36/36 OBCS tests. The package, pin and four native scripts
+match F. Both jobs reproduced F’s `version` and `--version` output
+(`bloodorbi 0.1.0-dev`, exit 0) and `bogus` stderr and exit 2. Their offline
+smoke rejected a missing installation and damaged cache (exit 1). That is
+not F’s pre-bootstrap `scripts/verify` control: only the isolated replay
+above tested that guide path. Neither job ran the historical comparison
+or built F, which predates the Arch check.
+
+For **each new head**, attach the focused results, links to both [required checks](../verification.md)
+and a direct independent verdict on that exact SHA to #525. Record the
+merge, tree equality and any reversal. No earlier pass, summary or issue
+closure releases dependents; only the current owner can open a slot after
+reconciliation.
