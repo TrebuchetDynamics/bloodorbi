@@ -231,8 +231,11 @@ Run the [native clean run](../verification.md#clean-run) and the following
 block from the root. For just the **offline quick-start link and anchor check**
 run `timeout 60 scripts/blood run --offline docs/architecture/check.blood`
 after bootstrap. The [Blood check](check.blood) compares the diagram, edges
-and both routes, then checks local inline links (including simple level-two
-anchors) in the quick start, this guide, the amendment and the execution contract. It does not fetch
+and both routes. It checks the execution v1 rights table (4 bindings), 21
+operation pairs and 27 capability rows. Neutral inputs, positive traces and
+refusals use prose, not mixed-case transport identifiers. The check also
+validates local inline links (including simple level-two anchors) in the quick
+start, this guide, the amendment and the execution contract. It does not fetch
 HTTPS links, parse arbitrary Markdown or prove containment. Shell drives the
 pinned launcher and checks Git's package inventory in disposable copies.
 Update the inventory deliberately when implementing an owner.
@@ -303,10 +306,11 @@ validator tests, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
 unapproved input, missing verification, broken file and broken anchor.
-Execution v1 adds three more rejections: missing cancel, transport in the
-neutral event contract and invented production authority. A mismatch or bad
-original stops the check. Restore the required edge,
-permit step or link target, not the bad example. Run
+Execution v1 adds five more rejections: missing cancel, `OpenCodeEvent` in
+the observe result, `PiPrintEvent` in its prerequisite, production authority
+replacing the experimental grant and an indented extra row granting production.
+A mismatch or bad original stops the check. Restore the required edge, permit
+step, neutral wording, exact rights table or link target, not the bad example. Run
 `timeout 300 sh scripts/verify-obcs` separately as in the native clean run;
 expect `OBCS reader smoke passed`, `OBCS inventory smoke passed` and
 `BEQP replay smoke passed`. Run `timeout 10 sh docs/architecture/threat-model.sh`
