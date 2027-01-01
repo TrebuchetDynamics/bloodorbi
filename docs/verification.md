@@ -189,6 +189,10 @@ dependent work. This check does not establish A1/A4 conformance.
 
 ## Disposable workload gate
 
+For existing ORBI's [BloodDive receipt](research/blooddive.md#repeat-from-the-worktree-root),
+repeat the public source comparison on the exact reviewed head. Exit 0 verifies
+source only; `executable BLOCKED` means no visual trial or display fallback.
+
 Neither native job proves containment. For the [Linux isolation decision](decisions/isolation.md),
 check the exact-tree receipts and run the offline refusal controls. Without an
 independently verified outer guard, stop before launching even a test child.
