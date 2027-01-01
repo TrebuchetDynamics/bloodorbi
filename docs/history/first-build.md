@@ -81,7 +81,7 @@ blocks the comparison. The first window fits one page per query.
 ```sh
 (
 set -eu
-export GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_PAGER=cat
 root=1f6b1fb8c31daa46afedbb353d9c252851753255
 end=e29927a9f406f00952830ddcc90210de0c01b4cd
 base=ba5a5149176336049a5be7a1e2f4aab62901a5dc
@@ -94,7 +94,7 @@ test "$(git cat-file -s "$root^{tree}")" = 0
 git ls-tree -r "$root" >"$t/root"
 git diff-tree --root -r "$root" >>"$t/root"
 test ! -s "$t/root"
-git log --reverse --topo-order --format='%H %T %P' "$root..$end"
+timeout 10 git log --reverse --topo-order --format='%H %T %P' "$root..$end"
 sources=$(git rev-list --reverse --topo-order --no-merges "$root..$end")
 for h in $sources; do
   git diff-tree -r --no-commit-id "$h" >"$t/$h"
@@ -181,11 +181,11 @@ only F was built for the guide. All commands exit 0 unless noted.
 ```sh
 (
 set -eu
-export GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS=1 GIT_PAGER=cat
 H=4e6dea333b39bea7654d7b335fc2a646565405dd
 F=12b09ef9ffc6dfbc55575589859d8d8a50449589
 M=2323f213fe211b9f8789c1fa7ac4b519120f0147
-git show "$F:README.md"
+timeout 10 git show "$F:README.md"
 test "$(git rev-parse "$F^{tree}")" = "$(git rev-parse "$M^{tree}")"
 git diff --exit-code "$F" "$M"
 mkdir -p .orbi
@@ -265,9 +265,12 @@ classifies gathered facts and [A4](https://github.com/orbi-build/orbi/blob/d8b71
 checks prerequisites. Requiring independent history and pinned compiler bytes
 is **proposed EXTENDED**, not an oracle change or conformance verdict.
 
-For #16 join `984325d2` to the marked Runner PR and record its actual final
-head, these focused results, [native checks](../verification.md), independent
-head-bound CI and raw independent review, merge, tree equality and any reversal.
+[#16 delivery PR #525](https://github.com/TrebuchetDynamics/bloodorbi/pull/525)
+links `984325d2` to the initial tested head `c06c9172ba0f61c9ea3891c1535fe3fc9e19bfa0`
+([green smoke](https://github.com/TrebuchetDynamics/bloodorbi/actions/runs/53086402655/job/164387680823)).
+That check covers only that head. Record the actual final head, these focused
+results, [native checks](../verification.md), independent head-bound CI and
+raw independent review, merge, tree equality and any reversal.
 The regular job does not run this historical comparison. Reverify any changed
 head. No earlier pass, summary or issue closure releases dependents; only the
 current owner can open a slot after reconciliation.
