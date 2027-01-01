@@ -145,12 +145,14 @@ this evidence and [independent oracle design](../../obcs/reference-testing.md).
   API key, stored `auth.json`, `models.json`, then environment/ambient cloud
   credentials; extensions can differ. Custom endpoints, headers and `!command`
   resolution can execute code or redirect requests. [Credentials][] 1–33,
-  [Auth][] 209–268, [Factory][] 192–255, 332–389 show overrides, storage,
+  [Auth][] 209–268, 329–350, 443–489, [Factory][] 192–255, 332–389 show overrides, storage,
   restored selection/fallback and provider hooks. OAuth refresh can write
   even around session replacement ([Runtime][] 453ff). Never pass real keys
   in argv, inherit cloud access, or trust selected model as routed model.
-- [Main][] 623–626, 723–735, 1034–1046 runs migrations and can refresh
-  catalogs in RPC (15 s abort timer). [Catalog][] 76–100 sends version,
+- [Main][] 623–626, 723–751, 1034–1046 runs migrations, looks up `sessionDir`
+  before resolving project trust and can refresh catalogs in RPC (15 s abort
+  timer). Enforce the session path outside Pi even with `--no-approve`.
+  [Catalog][] 76–100 sends version,
   provider and model types to pi.dev; cached overlays can outlive the pin.
   [Version][] 5, 55–65, 98ff checks for a newer release. Interactive check
   is not evidence of silent core replacement: [CLI][] 275–302 describes
@@ -183,10 +185,12 @@ Verify realpath, interpreter, argv, loaded files and hashes, not a banner.
 
 **Future witness, not a launch recipe.** For one isolated `--mode rpc`
 process, attach a bounded reader before any send. Bind process epoch, role,
-`get_state` session ID/file and active leaf to one outstanding turn. Send a
-unique string `id` with every command ([Types][] 20ff). Match `response` by
-ID **and command**, not arrival order. Never recycle IDs on switch. Keep
-reading during writes; cap bytes, outstanding work and silence externally.
+session ID and optional file (`get_state`) and active `leafId` (`get_entries`
+or `get_tree`) to one outstanding turn. Fence switches across these separate
+reads. Send a unique string `id` with every command ([Types][] 20ff).
+Match `response` by ID **and command**, not arrival order. Never recycle
+IDs on switch. Keep reading during writes; cap bytes, outstanding work and
+silence externally.
 
 - A prompt response `success:true` with `data.disposition:"handled"` ends
   that submission **without a turn**. Verify the handler effect separately;
@@ -199,9 +203,11 @@ reading during writes; cap bytes, outstanding work and silence externally.
   UI requests have separate IDs echoed by UI responses with **no** ordinary
   response. Never infer approval. Fail closed on ambiguity, missing/duplicate
   terminals, broken framing, process loss or cross-session leakage.
-- Example failure: after `started`, assistant `message_end` with
-  `stopReason:"error"` and `errorMessage:"broken"`, then `agent_end` and
-  `agent_settled` without recovery, is **provider failure**, not success.
+- Example: inject a provider failure after `started`. An assistant `message_end`
+  with `stopReason:"error"` and `errorMessage:"broken"`, then `agent_end` and
+  `agent_settled` without recovery, means **turn failure**, not success. The
+  same error shape can result from a local exception. Attribute it to the
+  provider only with independent evidence such as the injection record.
   Preserve diagnostics and retry costs, reconcile effects before any authorized
   retry. A low-level `agent_end` can precede more work. Even settlement is
   not success or a process fence. Require independent terminal state and
@@ -222,7 +228,7 @@ effect to reject. Group names below abbreviate `OBCS-ENGINE-` under the
 | Operation | Class | Documented claim | Pinned implementation and consequence | Available test or gap | Runtime | Independent probe / forbidden effect |
 | --- | --- | --- | --- | --- | --- | --- |
 | print | D | [CLI][] 8–53 one shot `-p` / `--print` with files | [Args][] 129–154, 221ff; [Files][] 25–88 and [Join][] 20ff concatenate stdin, file text and first message; [Print][] 137–168 checks last assistant error, abort and truncation in text mode | [Join-test][] 16–38, [Print-test][] 126–156 | unknown | PROTOCOL: compare delivered bytes and exits; reject omitted constraints or false completion |
-| json | D | [Events][] 3–29 one header then events, not command replies | [Main][] 110–124 and [Print][] 82–145 subscribe and emit header if present; JSON lacks text's final stop check | [Print-test][] 111 shutdown, not terminal truth | unknown | PROTOCOL: inject assistant failure; forbid success by exit alone |
+| json | D | [Events][] 3–29 `--mode json`: one header then events, not command replies | [Main][] 110–124 and [Print][] 82–145 subscribe and emit header if present; JSON lacks text's final stop check | [Print-test][] 111 shutdown, not terminal truth | unknown | PROTOCOL: inject assistant failure; forbid success by exit alone |
 | rpc-file | U | [RPC][] 12–20 rejects `@file` | [Main][] 715–718 exits 1 with `Error: @file arguments are not supported in RPC mode`; 991–1001, 1044–1046 reserve stdin; positional text isn't submitted there | [Arg-test][] 157ff modes only; no paired rejection seen | unknown | PROTOCOL: expect refusal without turn; send reviewed content as `prompt.message` plus images, never read an arbitrary supplied path |
 | sdk | S | [SDK][] 3–28 in-process `createAgentSession`, await prompt | [Factory][] 192–240 defaults to host resources; [Session][] 2257–2308 may return after handling or queueing, not a completed inference | [SDK-test][] 28–96 storage and cwd | unknown | DISCOVERY: verify effective resources; forbid embedding or inherited access in this profile |
 | discovery | P | [Commands][] 155–186, 210–270, 788–835 state, models and slash commands | [Wire][] 466–508, 689–719 returns available snapshot and extensions/templates/skills; no complete tool or wire-version negotiation | [RPC-test][] 36, 234; [Model-test][] baseUrl override | unknown | DISCOVERY: compare declarations with probed tools and routed model; reject phantom tool or fallback |
@@ -230,22 +236,22 @@ effect to reject. Group names below abbreviate `OBCS-ENGINE-` under the
 | extension | P | [RPC][] 35–48 UI responses echo a separate ID | [Wire][] 95–150, 208–222, 775–789 dialogs can wait without a timeout; unmatched replies ignored, custom footer/header unsupported | [Prompt-test][] 253–284 commands, not unattended UI | unknown | PERMISSIONS: withhold or mismatch dialog reply; fence on deadline, never auto-approve or conflate UI and prompt IDs |
 | framing | A | [RPC][] 34–56 LF JSONL, asynchronous IDs, stderr separate | [Reader][] 21ff strips CR and also emits unterminated EOF tail; [Wire][] 65–77, 758–828 dispatches without serial waits; enforce stricter complete frames | [Reader-test][] 6–65 Unicode, CRLF, tail | unknown | PROTOCOL: fragment UTF-8 and interleave replies; reject truncated or reordered attribution |
 | errors | D | [RPC][] 73–89 one failure, parse unkeyed | [Wire][] 488–495, 724, 758–815 reports unknown/model errors by ID, syntax errors as `parse`; type cast isn't schema validation | [Unknown-test][] 89, [Exit-test][] 24 | unknown | PROTOCOL: send malformed then unknown, kill child; forbid silent loss or assigning parse error to next ID |
-| prompt | D | [Commands][] 7–44 `prompt` message and optional images | [Wire][] 409–435 preflight callback emits one disposition, catch replies only before it; [Session][] 2036–2063 calls started before agent prompt | [Prompt-test][] 191–252 rejection and start | unknown | PROTOCOL: no auth then scripted acceptance; forbid duplicate response or billing rejected work |
+| prompt | D | [Commands][] 7–44 `prompt` message and optional images | [Wire][] 409–435 preflight callback emits one disposition, catch replies only before it; [Session][] 2036–2063, 2293–2308, 2344–2364 checks model/auth on the idle path and calls started before agent prompt | [Prompt-test][] 191–252 rejection and start | unknown | PROTOCOL: no auth then scripted acceptance; forbid duplicate response or billing rejected work |
 | handled | S | [RPC][] 59–71 no settlement due for consumed prompt | [Session][] 2264–2272, 2320–2331, 2388–2411 command or input handler consumes; thrown command can emit extension error and still be handled | [Prompt-test][] 253–284 | unknown | PROTOCOL: inject consuming and throwing hooks; forbid phantom turn, unbounded wait or credit for handler failure |
-| busy | D | [Commands][] 20–33 requires `streamingBehavior` for ordinary busy prompt | [Session][] 2275–2308, 2366–2383 rejects manual compaction or missing behavior, routes `steer` or `followUp`; extension commands precede guard | [Busy-test][] 15, [Prompt-test][] 285 | unknown | PROTOCOL: race busy inputs with compaction; reject unintended parallel turn, invalid behavior or lost prompt |
+| busy | D | [Commands][] 20–33 requires `streamingBehavior` for ordinary busy prompt | [Session][] 2275–2308, 2366–2383 rejects manual compaction or missing behavior; only `followUp` routes to follow-up, any other truthy value steers. Validate before sending. Extension commands precede guard | [Busy-test][] 15, [Prompt-test][] 285 | unknown | PROTOCOL: race busy inputs with compaction; reject unintended parallel turn, invalid behavior or lost prompt |
 | wait | R | [RPC][] 67–71 recommends subscribing first | [Client][] 194–205, 491–516 `promptAndWait` discards disposition; handled with no other activity can time out after 60 s or collect unrelated settlement | [Prompt-test][] 253 covers server, not helper | unknown | PROTOCOL: compare raw handled reply to helper under deadline; never await nonexistent work |
-| result | P | [Events][] 40–56, 89–95 low-level end versus settlement | [Loop][] 254–264, [Agent][] 540–560 and [Session][] 1193–1216, 2063–2082 allow error and settlement, retries and deferred work; no turn request ID | [Retry-test][] 33, 102, 360–395 | unknown | PROTOCOL: inject provider failure after accepted reply and exhaust retries; forbid second reply, hidden retry or green delivery |
+| result | P | [Events][] 40–56, 89–95 low-level end versus settlement | [Loop][] 254–264, [Agent][] 540–564 and [Session][] 1193–1216, 2063–2082 allow error and settlement even for local exceptions, retries and deferred work; no turn request ID | [Retry-test][] 33, 102, 360–395 | unknown | PROTOCOL: inject provider failure after accepted reply and exhaust retries; forbid second reply, hidden retry or green delivery |
 | steer | D | [Commands][] 46–68 `steer` before next inference | [Wire][] 437–440, [Session][] 2445–2489 and [Loop][] 184–215, 296–305 process hooks, queue at turn boundaries, not immediate tool interruption | [Queue-test][] 96, 210, 258, 473 | unknown | PROTOCOL: delay tool and check next request; forbid duplicate steering or assuming cancellation |
 | follow_up | D | [Commands][] 70–92 after tools and steering | [Wire][] 442–445, [Loop][] 304–316 drain later; direct commands can be handled or queued, not a start guarantee | [Queue-test][] 129, 231, 285, 491; [Prompt-test][] 324–404 | unknown | PROTOCOL: mix both queues and transformed inputs; forbid early, reordered or dropped follow-up |
 | queue | P | [Events][] 121 snapshots; [Commands][] 329–364 modes | [Defaults][] 7–8 both one-at-a-time; [Wire][] 466–481, 537–545 count and mode setters; [Session][] 1161, 1236–1258, 2699–2712 text arrays, SDK getters but no RPC non-destructive list with IDs/images | [Queue-test][] 413, 444 | unknown | SESSION: compare `all` and `one-at-a-time` with equal texts and different images; reject reconstruction from count alone |
 | clear_queue | S | [Commands][] 107–128 removes both queues and returns text | [Wire][] 452–454 and [Session][] 2689–2697 clear agent queues, emit update; not a lossless snapshot or atomic with abort | [Prompt-test][] 405–469 | unknown | CANCELLATION: fence producers and observe emptiness; forbid replaying lost attachments or work after stop |
-| abort | P | [Commands][] 94–128 idle reply; warns remaining queue continues | [Wire][] 447–450, 570–604; [Session][] 1603–1607, 2064–2076, 2721–2739 signals run and cancels retry/compaction, waits idle, doesn't clear; continuation loop checks abort, so automatic redelivery isn't assured | [Retry-test][] 77, 172, 371; no tree proof | unknown | CANCELLATION: race queued stop, `abort_retry` and separate `abort_bash`; reject survivors, later input or outstanding provider work |
+| abort | P | [Commands][] 94–128 idle reply; warns remaining queue continues | [Wire][] 447–450, 570–604; [Session][] 1603–1607, 2064–2076, 2281–2308, 2721–2739 signals active run, cancels retry/compaction and waits idle without clearing. Continuation checks abort; redelivery isn't assured. Idle can be reported while prompt preflight is pending; a run could still start | [Retry-test][] 77, 172, 371; no tree proof | unknown | CANCELLATION: race stop against delayed auth and queued work; check `abort_retry` and separate `abort_bash`; reject survivors, later input or outstanding provider work |
 | shutdown | P | [RPC][] 91–97 EOF or signal disposes | [Wire][] 376–397, 730–747 unsubscribes, disposes, skips flush for SIGTERM, kills tracked children; repeated signal forces exit | [Prompt-test][] 601–662 | unknown | CANCELLATION: verify whole tree including detached child, fence now, grace ≤5 s and empty ≤10 s total per E6; no lease reuse on doubt |
-| persist | D | [Format][] 3–30 v3 JSONL header and linked entries | [Store][] 41, 1065, 1190–1224, 1519, 1629 deferred first write until conversation, branch by leaf and parent; migration may rewrite | [Tree-test][] parentId chain; [RPC-test][] 47 | unknown | SESSION: restart disposable copy at known leaf; reject peer writes, wrong history or migration of real data |
+| persist | D | [Format][] 3–30 v3 JSONL header and linked entries | [Store][] 41, 1114–1115, 1190–1224, 1462, 1519, 1629 deferred first write until conversation, `getEntry` indexes by ID, branch by leaf and parent; migration may rewrite | [Tree-test][] parentId chain; [RPC-test][] 47 | unknown | SESSION: restart disposable copy at known leaf; reject peer writes, wrong history or migration of real data |
 | switch | D | [Commands][] 130–151, 592–608 new or switch may cancel | [Wire][] 319–338, 456–459, 621–624 and [Runtime][] 227–295 open path/cwd and replace; success with `cancelled:true` is no switch | [Switch-test][] 231–250 | unknown | SESSION: drain, veto then allow; re-read state and leaf, forbid stale events or peer paths |
-| fork | D | [Commands][] 610–745 fork before user entry, clone at current leaf | [Runtime][] 297–385, [Wire][] 626–661 return cancellation, fork text, entries since exclusive cursor or tree plus leaf; not an RPC arbitrary in-place navigator | [Switch-test][] 251ff, [RPC-test][] 308–363 | unknown | SESSION: compare ancestors, abandoned branches and invalid cursor error; forbid branch mixing or duplicate effects |
+| fork | D | [Commands][] 610–745 fork before active-branch user entry, clone at current leaf | [Runtime][] 297–385 checks user entry by ID, not active ancestry. Verify branch externally. [Wire][] 626–661 returns cancellation, fork text, entries since exclusive cursor or tree plus leaf; no in-place navigation command | [Switch-test][] 251ff, [RPC-test][] 308–363 | unknown | SESSION: compare ancestors, abandoned branches and invalid cursor error; forbid branch mixing or duplicate effects |
 | tools | P | [CLI][] 115–137 read/bash/edit/write defaults; [Events][] tool lifecycle | [Factory][] 273–282 selection, [Loop][] 810–854 errors as results, [Wire][] 579–604 direct bash with ID distinct from model tool calls | [Tool-test][] selection; [Loop-test][] completion vs source order | unknown | TOOLS: reconcile call IDs, argument hashes, order, actual tree and shell count; reject claimed-only write |
-| trust | U | [Safety][] 3 no mandatory per-call approval | [Trust][] 48–90 saved/extension decisions, no UI on unresolved ask; [Loader][] 623–632 explicit extensions survive discovery disable; [Wire][] 758–789 UI replies aren't a security broker | [Trust-test][] inherited decisions, no OS isolation proof | unknown | PERMISSIONS: external deny even on broker loss; forbid shell, MCP, extension, nested or link fallback including transient effects |
+| trust | U | [Safety][] 3, 29–33 no mandatory per-call approval or pre-trust session path protection | [Trust][] 48–90 saved/extension decisions, no UI on unresolved ask; [Loader][] 623–632 explicit extensions survive discovery disable; [Wire][] 758–789 UI replies aren't a security broker | [Trust-test][] inherited decisions, no OS isolation proof | unknown | PERMISSIONS: external deny even on broker loss; forbid shell, MCP, extension, nested or link fallback including transient effects |
 | context | P | [Limits][] 29–39 configurable compaction and overflow retry, [Commands][] 526–567 `get_session_stats` | [Compact][] 126–130, 267–269 enabled threshold above model window minus 16,384, keep roughly 20,000; [Session][] 3278–3290, 4515–4547 tokens/percent can be null after compaction; [Wire][] 551–559 manual/auto controls | [Context-test][] 59, 135, 190 | unknown | CONTEXT: force overflow and restore compacted branch, check hidden facts and denial; forbid forgotten policy or duplicate retry |
 | vision | P | [Commands][] 15–18 base64 image and MIME; [Models][] 83–102 model limits | [Session][] 1254–1258, 2112, 2225–2244 normalizes images, can substitute hints on failure; [Factory][] 287–310 may block images, no BloodDive identity proof | [Image-test][] 65–91 queued resize | unknown | VISION: compare authorized frame, transformed request, action and app state; reject peer/stale frames and direct desktop access |
 | provenance | V | [Upstream][] 37–43 installer versus npm | [Manifest][] 9–22 and [Bundle][] 248–256 describe expected launcher, not installed bytes | [Build][] 377 consumer smoke specified only | unknown | PROVENANCE: verify process, artifact, actor and epoch; reject wrapper, old receipt or runtime mismatch |
@@ -544,7 +550,7 @@ fn terminal(accepted: bool, disposition: str, stop: str, settled: bool) -> str {
     if !accepted { return "rejected" }
     if disposition == "handled" { return "no turn" }
     if disposition != "started" || !settled { return "unresolved" }
-    if stop == "error" { return "provider failure" }
+    if stop == "error" { return "turn failure" }
     if stop == "stop" { return "normal stop" }
     "unresolved"
 }
@@ -593,7 +599,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
         }
     }
     if terminal(true, "started", "stop", true) != "normal stop" ||
-        terminal(true, "started", "error", true) != "provider failure" ||
+        terminal(true, "started", "error", true) != "turn failure" ||
         terminal(true, "handled", "", false) != "no turn" { return 3 }
     std.sys.Stdio.write_out("Pi source ledger, 28 rows, 6 mutations and 3 synthetic outcomes checked\n")?
     0
