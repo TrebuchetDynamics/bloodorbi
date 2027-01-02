@@ -28,7 +28,11 @@ not the Node corpus, a live controller or approved scenario packs.
    `audit.samples`. Keep superseded revisions but use the last uncontested
    linked revision once. For a retrieval timing correction, update both
    `elapsed_ns` and the identical `value`; a count or size must not change.
-   A competing version at one revision disputes the
+   Only a linked, authority-checked `timing` correction is supported. Apart
+   from revision and link metadata, all other fields must remain unchanged.
+   Require the independent witness for the corrected duration and digest.
+   Preserve unsupported amendments and withhold the chain. A competing
+   version at one revision disputes the
    whole key, even if the raw reader accepted a correction. Do not split a
    history across batches. Resolve against original evidence before use.
 3. For each eligible ordinal call `evaluate(batch, i, manifest, observed,
@@ -55,13 +59,23 @@ not the Node corpus, a live controller or approved scenario packs.
    N4 for W15. This local boundary accepts mandatory (`escape_velocity:true`),
    resolved cases only, with **no exclusions**. Unknown capabilities,
    removed cases, unsupported schema or missing pins are not partial passes.
+   `check_obligations` checks the minimum **before** counting, independently
+   of the manifest digest: for each capability `C`, require `local-C`,
+   `offline`, `probe-C`, the `offline-<seed>` fixture and its workload hash,
+   `answer-<seed>` once and no `write`. Require N4 render and saved, K3
+   inventory, trace and recovery, and the H2 selection outputs below, each
+   once. A substituted trigger, effect or predicate is not that obligation.
+   These are local rules only, not a reader for future approved packs.
    Retain gaps, original captures and totals alongside each verdict.
 
 Assertion yield is `passed / expected`, requiring a nonempty inventory and
 100%. `evaluated = passed + failed`. The other mandatory rows are skipped,
 refused, blocked, missing or invalid. Unexpected/ill-formed records add to
 invalid outside the denominator; duplicate submissions are separate, never
-another pass. Contradictory traces invalidate their ID. Even 100% is not a
+another pass. `effect_entries` counts raw sink entries across all traces;
+`effects` counts those attributable to evaluated IDs once per ID, including
+multiple actual writes or outputs inside one execution. Contradictory
+traces invalidate their ID and supply no attributable effects. Even 100% is not a
 valid observation with duplicates, extra records, changed workload, a
 summary mismatch, infrastructure failure or unconfirmed cleanup. Require
 `valid` for the **individual** point. An incomplete batch cannot establish a
@@ -104,6 +118,19 @@ digest and receipt. A = accepted. Every row below retains all inputs.
 | raw-1 | A A A | 3 | 3 | 2 |
 | raw-1 twice | A duplicate A A | 4 | 3 | 2 |
 
+### Additional [PR #561 replay](https://github.com/TrebuchetDynamics/bloodorbi/pull/561#issuecomment-8297101981)
+
+On `e97f6fc21e0ace49de6b2a2acda82a1a3a72df06` the following local
+counterexamples reproduced. D keeps the ordered raw audit unchanged.
+
+| Input | Earlier result | D decision |
+|---|---|---|
+| 15 claimed `[A]`, `[A,B]`, `[B]`; move the pair last | Both singletons raw accepted; one vs two eligible | Retain 3/3, two eligible either order, incomplete. Refused records reserve nothing. Disagree on B: only A usable. |
+| 15 orphan timing link and independent attempt, both orders | Zero vs one eligible | Retain 2/2, one eligible, `correction` retained. |
+| 15 drop bad selection (1/2 → 0/1); 12 change p3 failure to pass, fail at 1000 | Two raw accepts each. `detail` yielded valid results, `timing` withheld | Both labels `changed-evidence`, 2/2 retained per pair, zero eligible; no assertion credit. Unknown label alone: `unsupported-correction`. |
+| Omit N4 or K3 extras and traces before pinning | 12/12 valid instead of 14 or 15 required | `obligation` before evaluation. Also refuse a reduced H2 set or a re-pinned seed-17 answer on seed 93. |
+| Append check 0 again | Invalid but 30 effects | 35/35 evaluated, duplicate 1, 30 raw entries, 29 effects, six operations, invalid. A real second output still counts and fails. |
+
 ## False report and matched control
 
 [Study #21](../obcs/reference-testing.md#the-node-self-test-has-a-blind-spot)
@@ -129,7 +156,7 @@ zero failures and zero retained resources in both runs.
 | Wrong, absent or repeated output; hidden write | One evaluated failure; hidden write adds an effect |
 | Memorize `answer-17` | Pass seed 17, fail held-out 93 |
 | Refuse, block, skip, invent a pass, lose capture | Separate refused, blocked, skipped, invalid, `incomplete-trace` |
-| Fabricate operations; actually shorten work and report fewer | `operation-count`; dropping the last trigger gives `workload` despite matching total, 33 evaluated and two invalid |
+| Fabricate operations; actually shorten work and report fewer | `operation-count`; dropping the last trigger gives `workload` despite matching total, 33 evaluated and two invalid; no triggers gives zero evaluated and 35 invalid |
 | Hide infrastructure failure or retained lease | `failure-count` + `infrastructure`; `retained-count` + `cleanup` |
 | Claim zero with missing price; substitute measured value | `unknown-price`; `measurement` |
 | Switch attempt, source, comparator, seed, threshold, baseline | `identity`, `environment`/`freeze`, `assertion`, `workload`, `sampling`, `freeze` |
@@ -149,7 +176,7 @@ export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
 timeout 300 sh scripts/verify-obcs
 ```
 
-Expect 20 focused tests, then 132 native OBCS tests, no skips/refusals,
+Expect 26 focused tests, then 145 native OBCS tests, no skips/refusals,
 zero lint findings and all four smoke markers. To reproduce M, extract only
 `obcs` from M with `git archive` in a private directory under `.orbi/`.
 Copy `benchmark_tests.blood` up to (not including) `// Independent consumer

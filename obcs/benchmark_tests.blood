@@ -356,6 +356,8 @@ test "benchmark: missing duplicate invalid and unevaluated supports remain separ
     let disputed = assess(conflict)?
     assert disputed.duplicate == 1 && disputed.invalid == 1 && disputed.passed == 34 && !disputed.valid
     assert repeated.duplicate == 1 && repeated.passed == 35 && !repeated.valid
+    assert repeated.effects == 29 && repeated.effect_entries == 30 && repeated.operations == 6
+    assert disputed.effects == 28 && disputed.effect_entries == 30
     let changed = r.clone()
     changed.observer.checks[1] = changed.observer.checks[0].clone()
     changed.observer.checks[2].state = "refused"
@@ -396,12 +398,18 @@ test "benchmark: wrong output, held-out answer, removed functionality and hidden
             let y = assess(bad)?
             assert !y.valid && y.failed == 1 && y.evaluated == 35 && y.passed == 34
             if output == "hidden" { assert y.rows[1].result == "fail" && y.effects == 30 }
+            if output == "repeated" { assert y.effects == 30 && y.effect_entries == 30 }
         }
     }
 }
 
 test "benchmark: independent operation failure and resource census defeats false totals" {
     let r = provide { std.sys.SystemFs } { bench_replay(15, "W10", "17")? }
+    let idle = r.clone()
+    idle.observer.operations = []
+    idle.claim.operations = "0"
+    let absent = assess(idle)?
+    assert !absent.valid && absent.invalid == 35 && absent.evaluated == 0 && absent.effects == 0 && absent.effect_entries == 29
     for mutation in ["operation-count", "failure-count", "retained-count", "workload", "measurement"] {
         let bad = r.clone()
         match mutation {
@@ -475,12 +483,7 @@ test "benchmark: empty inventory, missing required capability, unapproved exclus
         else if reason == "mandatory" { for sc in mut spec.cases { sc.escape_velocity = false } }
         else if reason == "classification" { spec.cases[0].classification = "UNSUPPORTED" }
         else { spec.cases[0].exclusions.push(Exclusion { mode: "live", decision: "self" }) }
-        changed.spec = std.json.encode(spec)
-        changed.cell.assertion = sha(changed.spec)
-        changed.sample.key.campaign = sha(std.json.encode(changed.cell))
-        changed.observer.key = changed.sample.key.clone()
-        changed.observer.record = sha(std.json.encode(changed.sample))
-        changed.claim.key = changed.sample.key.clone()
+        refreeze(mut changed, spec)
         assert (try assess(changed)) is .Err(e) && e.field == reason
     }
 }
@@ -554,4 +557,132 @@ test "benchmark: all sixteen local inventories require the bound arm and compara
         r.observer.environment = sha(std.json.encode(r.cell.candidate))
         assert assess(r)?.valid
     }
+}
+
+test "benchmark: refused overlap and orphan cannot reserve unrelated selections" {
+    let c = provide { std.sys.SystemFs } { bench_cell(15, "W10")? }
+    let a = selections(c, "claimed", "one")?
+    let b = unrelated(selections(c, "claimed", "two")?)
+    let both = a.clone()
+    both.key.attempt = "combined"
+    both.receipt = "r3"
+    both.digest = sha("combined")
+    both.exposure = "2"
+    both.events.push(b.events[0].clone())
+    for inputs in [[as_input(a), as_input(both), as_input(b)], [as_input(a), as_input(b), as_input(both)]] {
+        let view = decide(c, inputs)?
+        assert view.audit.rows.len() == 3 && view.audit.samples.len() == 2
+        assert view.unique == 2 && !view.complete
+        for d in view.decisions { assert d.reason == if d.key == both.key { "receipt" } else { "eligible" } }
+    }
+    both.events[1].result = "bad-unclaimed"
+    both.value = "1"
+    for inputs in [[as_input(a), as_input(both), as_input(b)], [as_input(a), as_input(b), as_input(both)]] {
+        let view = decide(c, inputs)?
+        assert view.unique == 1 && !view.complete && view.decisions[0].reason == "eligible"
+        for d in view.decisions { if d.key == b.key { assert d.reason == "selection-conflict" } }
+    }
+    let orphan = timing(a)
+    for pair in [[as_input(orphan), as_input(unrelated(a))], [as_input(unrelated(a)), as_input(orphan)]] {
+        let view = decide(c, pair)?
+        assert view.audit.rows.len() == 2 && view.unique == 1 && !view.complete
+        for d in view.decisions { assert d.reason == if d.key == a.key { "correction" } else { "eligible" } }
+    }
+}
+
+priv fn reject_amendment(r: Replay, next: Reading) fails { Invalid } {
+    let w = r.observer.clone()
+    w.elapsed_ns = next.elapsed_ns.clone()
+    w.record = sha(std.json.encode(next))
+    w.exposure = next.exposure.clone()
+    w.value = next.value.clone()
+    let batch = decide(r.cell, [as_input(r.sample), as_input(next)])?
+    assert batch.audit.samples.len() == 2
+    assert (try evaluate(batch, 1, r.spec, std.json.encode(w), std.json.encode(r.claim))) is .Err(e) && e.field == "changed-evidence"
+    assert !batch.complete && batch.unique == 0 && batch.decisions[0].point.is_none()
+}
+
+test "benchmark: correction label cannot erase bad selection" {
+    let r = provide { std.sys.SystemFs } { bench_replay(15, "W10", "17")? }
+    let clock = timing(r.sample)
+    let valid = decide(r.cell, [as_input(r.sample), as_input(clock)])?
+    let observed = r.observer.clone()
+    observed.elapsed_ns = clock.elapsed_ns.clone()
+    observed.record = sha(std.json.encode(clock))
+    assert evaluate(valid, 1, r.spec, std.json.encode(observed), std.json.encode(r.claim))?.valid
+    clock.correction[0].reason = "detail"
+    let unknown = decide(r.cell, [as_input(r.sample), as_input(clock)])?
+    assert unknown.unique == 0 && unknown.decisions[1].reason == "unsupported-correction"
+    r.sample.events.push(Exposure { decision: "decision", item: "lost", result: "bad-unclaimed" })
+    r.sample.exposure = "2"
+    r.sample.value = "1"
+    let next = timing(r.sample)
+    let _ = next.events.pop()?
+    next.exposure = "1"
+    next.value = "0"
+    for reason in ["timing", "detail"] {
+        next.correction[0].reason = reason.clone()
+        reject_amendment(r, next)?
+    }
+}
+
+test "benchmark: correction label cannot turn p3 failure into a pass" {
+    let r = provide { std.sys.SystemFs } { bench_replay(12, "W14", "17")? }
+    let next = timing(r.sample)
+    next.trials[2].verdict = "pass"
+    next.trials.push(SizeTrial { ladder: "r1", size: "1000", receipt: "p4", verdict: "failure" })
+    next.value = "100"
+    for reason in ["timing", "detail"] {
+        next.correction[0].reason = reason.clone()
+        reject_amendment(r, next)?
+    }
+}
+
+priv fn refreeze(mut r: Replay, spec: Manifest) {
+    r.spec = std.json.encode(spec)
+    r.cell.assertion = sha(r.spec)
+    r.sample.key.campaign = sha(std.json.encode(r.cell))
+    r.observer.key = r.sample.key.clone()
+    r.observer.record = sha(std.json.encode(r.sample))
+    r.claim.key = r.sample.key.clone()
+    r.claim.passed = "${r.observer.checks.len()}"
+}
+
+priv fn reduced(r: Replay, cap: str) -> Replay fails { Invalid } {
+    let short = r.clone()
+    let spec = read_spec(r.spec)?
+    for sc in mut spec.cases {
+        if sc.capability == cap { sc.modes[0].assertions = sc.modes[0].assertions.slice(0, 2) }
+    }
+    short.observer.checks = []
+    for t in r.observer.checks {
+        if t.case_id != "local-$cap" || t.assertion == "answer" || t.assertion == "hidden" { short.observer.checks.push(t.clone()) }
+    }
+    refreeze(mut short, spec)
+    short
+}
+
+test "benchmark: N4 label alone cannot cover rendering and saved state" {
+    let r = provide { std.sys.SystemFs } { bench_replay(10, "W15", "17")? }
+    let short = reduced(r, "N4")?
+    assert short.claim.passed == "12" && assess(r)?.valid
+    assert (try assess(short)) is .Err(e) && e.field == "obligation"
+}
+
+test "benchmark: repinning cannot remove H2 outputs or substitute a comparator" {
+    let r = provide { std.sys.SystemFs } { bench_replay(15, "W10", "93")? }
+    let short = reduced(r, "H2")?
+    assert short.claim.passed == "12" && (try assess(short)) is .Err(e) && e.field == "obligation"
+    let spec = read_spec(r.spec)?
+    spec.cases[0].modes[0].assertions[0].effect = "answer-17"
+    r.observer.checks[0].effects = ["answer-17"]
+    refreeze(mut r, spec)
+    assert (try assess(r)) is .Err(e) && e.field == "obligation"
+}
+
+test "benchmark: K3 label alone cannot cover retrieval" {
+    let r = provide { std.sys.SystemFs } { bench_replay(14, "W13", "17")? }
+    let short = reduced(r, "K3")?
+    assert short.claim.passed == "12" && assess(r)?.valid
+    assert (try assess(short)) is .Err(e) && e.field == "obligation"
 }

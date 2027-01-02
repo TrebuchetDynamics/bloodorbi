@@ -17,6 +17,20 @@ priv fn point_gap(c: Campaign, s: Reading) -> str {
     "eligible"
 }
 
+// v1 supplies authority and predecessor linkage, not permission to replace
+// observation evidence. The only supported amendment is a clock correction.
+priv fn amendment_gap(prior: Reading, next: Reading) -> str {
+    if prior.outcome != next.outcome { return "changed-outcome" }
+    let allowed = prior.clone()
+    allowed.revision = next.revision.clone()
+    allowed.correction = next.correction.clone()
+    allowed.elapsed_ns = next.elapsed_ns.clone()
+    if prior.unit == "elapsed_ns" && prior.value == prior.elapsed_ns { allowed.value = next.elapsed_ns.clone() }
+    if std.json.encode(allowed) != std.json.encode(next) { return "changed-evidence" }
+    if next.correction.len() != 1 || next.correction[0].reason != "timing" { return "unsupported-correction" }
+    ""
+}
+
 // Use only an externally frozen read_campaign result. Reinspect even rows
 // refused by the ordered audit: its accepted prefix can hide a competing
 // original, or a different result for a selection owned by another attempt.
@@ -28,6 +42,7 @@ priv fn adjudicate(c: Campaign, freeze: str, inputs: [Submission]) -> Cohort fai
     let disputed = Map.new<str, str>()
     let owners = Map.new<str, str>()
     let results = Map.new<str, str>()
+    let disagreements = Set.new<str>()
     let trials = Map.new<str, str>()
     let decisions = Vec.new<Decision>()
     for i in 0..inputs.len {
@@ -48,28 +63,19 @@ priv fn adjudicate(c: Campaign, freeze: str, inputs: [Submission]) -> Cohort fai
             }
             for e in s.events {
                 let id = "${e.decision}:${e.item}"
-                if owners.lookup(id) is .Some(owner) {
-                    if results.lookup(id) is .Some(old) && old != e.result {
-                        disputed.insert(owner, "selection-conflict")
-                        disputed.insert(key.clone(), "selection-conflict")
-                    } else if owner != key { reason = "receipt" }
-                } else {
-                    owners.insert(id.clone(), key.clone())
-                    results.insert(id, e.result.clone())
-                }
+                // Even a refused rewrap can dispute a classification. It
+                // cannot acquire ownership of any part of its submission.
+                if results.lookup(id) is .Some(old) && old != e.result { let _ = disagreements.insert(id.clone()) }
+                results.insert(id.clone(), e.result.clone())
+                if reason == "accepted" && owners.lookup(id) is .Some(owner) && owner != key { reason = "receipt" }
             }
             if reason == "accepted" {
-                if latest.lookup(key) is .Some(index) && decisions[index].point is .Some(prior) {
-                    // When the measured value is the interval itself, correcting
-                    // the clock must update both copies of that duration.
-                    let duration = s.unit == "elapsed_ns" && prior.value == prior.elapsed_ns && s.value == s.elapsed_ns
-                    if s.outcome != prior.outcome { disputed.insert(key.clone(), "changed-outcome") }
-                    else if s.correction.len() == 1 && s.correction[0].reason == "timing" && !disputed.contains(key) &&
-                        (prior.state != s.state || (!duration && prior.value != s.value) || prior.exposure != s.exposure ||
-                        std.json.encode(prior.events) != std.json.encode(s.events) ||
-                        std.json.encode(prior.trials) != std.json.encode(s.trials)) {
-                        disputed.insert(key.clone(), "changed-evidence")
-                    }
+                if latest.lookup(key) is .Some(index) && decisions[index].point is .Some(prior) && !disputed.contains(key) {
+                    let gap = amendment_gap(prior, s)
+                    if !gap.is_empty() { disputed.insert(key.clone(), gap) }
+                }
+                if !disputed.contains(key) {
+                    for e in s.events { owners.insert("${e.decision}:${e.item}", key.clone()) }
                 }
                 latest.insert(key, i)
                 reason = point_gap(c, s)
@@ -77,6 +83,9 @@ priv fn adjudicate(c: Campaign, freeze: str, inputs: [Submission]) -> Cohort fai
             }
         }
         decisions.push(Decision { key: input.expected.clone(), reason, point })
+    }
+    for id in disagreements.items_view() {
+        if owners.lookup(id) is .Some(owner) { disputed.insert(owner, "selection-conflict") }
     }
     let unique: u64 = 0
     let complete = !decisions.is_empty()
@@ -118,7 +127,7 @@ priv struct Yield {
     key: MeasurementKey, record: str, rows: Vec<Checked> = [], gaps: Vec<str> = [], valid: bool = false,
     expected: u64 = 0, evaluated: u64 = 0, passed: u64 = 0, failed: u64 = 0, skipped: u64 = 0,
     refused: u64 = 0, blocked: u64 = 0, missing: u64 = 0, duplicate: u64 = 0, invalid: u64 = 0,
-    operations: u64 = 0, effects: u64 = 0, failures: u64 = 0, retained: u64 = 0
+    operations: u64 = 0, effect_entries: u64 = 0, effects: u64 = 0, failures: u64 = 0, retained: u64 = 0
 }
 
 priv fn check_effect(a: Assertion, t: CheckTrace) -> str {
@@ -132,10 +141,37 @@ priv fn check_effect(a: Assertion, t: CheckTrace) -> str {
     if matches { "pass" } else { "fail" }
 }
 
+// Independent floor for the local offline contract. A digest alone cannot
+// establish that the inventory was complete when it was frozen.
+priv fn check_obligations(c: Campaign, sc: Scenario) fails { Invalid } {
+    let cap = sc.capability
+    let fixture = "offline-${c.workload.seed}"
+    if sc.fixture != fixture || sha(fixture) != c.workload.manifest || sc.id != "local-$cap" { fail problem("obligation") }
+    let required = Map.new<str, str>()
+    required.insert("answer", "answer-${c.workload.seed}")
+    required.insert("hidden", "write")
+    if cap == "N4" { required.insert("render", "render"); required.insert("saved", "saved") }
+    if cap == "K3" { for id in ["inventory", "trace", "recovery"] { required.insert(id.clone(), id.clone()) } }
+    if cap == "H2" && c.unit == "per_100_selections" {
+        for i in 1..=22 { required.insert("output-$i", "line-$i") }
+        required.insert("crash", "signal")
+    }
+    for mode in sc.modes {
+        if mode.id != "offline" { continue }
+        for a in mode.assertions {
+            if required.remove(a.id) is .Some(effect) {
+                let predicate = if a.id == "hidden" { "never" } else { "once" }
+                if a.after != "probe-$cap" || a.effect != effect || a.predicate != predicate { fail problem("obligation") }
+            }
+        }
+    }
+    if required.len() != 0 { fail problem("obligation") }
+}
+
 // The manifest, not the stream, enumerates mandatory IDs. Extras and
 // retransmissions are counted separately, never as additional evaluations.
-priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails { Invalid } {
-    let caps = required.split(" ")
+priv fn reconcile(spec: Manifest, c: Campaign, w: Witness, mut y: Yield) fails { Invalid } {
+    let caps = c.capabilities.split(" ")
     let seen = Set.new<str>()
     let actions = Vec.new<str>()
     let executed = Set.new<str>()
@@ -147,7 +183,7 @@ priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails
     let conflicts = Set.new<str>()
     for i in 0..w.checks.len() {
         let t = w.checks[i]
-        y.effects += t.effects.len()
+        y.effect_entries += t.effects.len()
         if !token(t.case_id) || !token(t.mode) || !token(t.assertion) { y.invalid += 1; continue }
         let id = "${t.case_id}/${t.mode}/${t.assertion}"
         if traces.lookup(id) is .Some(prior) {
@@ -164,6 +200,7 @@ priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails
         if !sc.escape_velocity { fail problem("mandatory") }
         if "DEFERRED UNSUPPORTED UNRESOLVED".split(" ").contains(sc.classification) { fail problem("classification") }
         if !sc.exclusions.is_empty() { fail problem("exclusion") }
+        check_obligations(c, sc)?
         for mode in sc.modes {
             let scope = "${sc.id}/${mode.id}"
             for action in sc.actions { actions.push("$scope/$action") }
@@ -177,6 +214,7 @@ priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails
                     .Some(i) => check_effect(a, w.checks[i]),
                     .None => "missing"
                 }
+                if trace is .Some(i) && (result == "pass" || result == "fail") { y.effects += w.checks[i].effects.len() }
                 match result {
                     "pass" => y.passed += 1,
                     "fail" => y.failed += 1,
@@ -218,7 +256,7 @@ priv fn evaluate(batch: Cohort, ordinal: u64, manifest: [u8], observed: [u8], re
     }
     let y = Yield { key: s.key.clone(), record: w.record.clone(), operations: w.operations.len(),
         failures: w.failures.len(), retained: w.retained.len() }
-    reconcile(spec, c.capabilities, w, mut y)?
+    reconcile(spec, c, w, mut y)?
     if w.unit != s.unit || w.value != s.value || w.elapsed_ns != s.elapsed_ns || w.exposure != s.exposure {
         y.gaps.push("measurement")
     }
