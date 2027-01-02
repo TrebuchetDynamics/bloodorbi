@@ -27,7 +27,7 @@ esac
 
 work=$(mktemp -d "$PWD/build/smoke.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/empty" "$work/json" "$work/private-canary"
+mkdir "$work/empty" "$work/json"
 search=$work/empty
 host=OS
 probe() {
@@ -91,16 +91,17 @@ machine version 0 version --json
 machine flag 0 --version --json
 machine invalid 2 doctor "$(printf 'private-canary\377')" --json
 machine format 2 doctor --json=private-canary
-rmdir "$work/empty"
 
-# Synthetic Git entries: metadata only, never launch even the executable.
-search=$work/private-canary
-mkdir "$search/git"
+# Linux PATH entries are bytes. Never echo the path or launch the fixture.
+fixture=$work/$(printf 'private-canary\377')
+search=$work/empty:$fixture
+mkdir "$fixture"
+mkdir "$fixture/git"
 machine incompatible 4 doctor --json
-rmdir "$search/git"
-printf 'private-canary\377' >"$search/git"
+rmdir "$fixture/git"
+printf 'private-canary\377' >"$fixture/git"
 machine denied 1 doctor --json
-chmod 700 "$search/git"
+chmod 700 "$fixture/git"
 machine ready 0 doctor --json
 human 'doctor: ok
 platform: Linux x86-64
@@ -108,7 +109,7 @@ git: Git executable found' 0 doctor
 # Blood's Env layer supports this incompatible-host simulation on Linux.
 host=OS=Windows_NT
 machine platform 4 doctor --json
-rm "$search/git"
-rmdir "$search"
+rm "$fixture/git"
+rmdir "$fixture" "$work/empty"
 timeout 60 scripts/blood run --offline scripts/check-cli.blood -- "$work/json"
 echo 'Native CLI smoke passed (empty homes, no network calls)'

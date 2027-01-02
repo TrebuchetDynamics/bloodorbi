@@ -11,12 +11,17 @@ priv struct CliResult {
 
 // Inspect metadata only. Never open or execute a PATH candidate, or publish its path.
 priv fn git_check() -> CliCheck needs { std.sys.Env, std.sys.Fs } {
-    let path = std.sys.Env.var("PATH") ?? ""
+    // One non-UTF-8 directory must not hide Git anywhere on the search path.
+    let path = std.sys.Env.var_bytes("PATH") ?? std.bytes.Bytes.new()
     let denied = false
     let incompatible = false
-    for dir in path.split(":") {
-        if !dir.starts_with("/") { continue }
-        match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/git")) {
+    let start = 0u64
+    for end in 0..=path.len() {
+        if end != path.len() && path.byte(end) != ":".byte(0) { continue }
+        let dir = std.path.OsPath.from_bytes(path.view_range(start, end))
+        start = end + 1
+        if !dir.is_absolute() { continue }
+        match try std.sys.Fs.stat_follow_os(dir.join_str("git")) {
             .Ok(st) => {
                 if st.kind != .File { incompatible = true }
                 else if (st.mode & 0o111) == 0 { denied = true }

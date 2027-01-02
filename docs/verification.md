@@ -381,9 +381,11 @@ following through `timeout 300 scripts/verify`:
   the platform or Git. Human `doctor` reports both checks on stderr at 3.
 - Check both version forms with `--json`. Reject an extra non-UTF-8 argument
   and an unknown `--json=...` format at 2 without exposing the canary.
-- Put a directory, non-executable file and then executable file named `git`
-  on the private path: expect 4, 1 and 0 respectively. The fixture contains
-  invalid bytes; never run it. Check human success too (4605 candidate probe).
+- Append a private directory with a non-UTF-8 name to the empty search path.
+  Put a directory, non-executable file and then executable file named `git`
+  there: expect 4, 1 and 0 respectively. Neither the path nor the fixture's
+  invalid bytes may appear in output. Never run the fixture. Check human
+  success too (4605 candidate probe).
   With that executable present, Blood's `OS=Windows_NT` Env simulation
   suppresses host architecture discovery: expect 4 with the Git result
   retained. This exercises unsupported handling, **not** the 4624 x86-64-v2
