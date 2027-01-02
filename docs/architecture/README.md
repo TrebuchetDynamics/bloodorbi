@@ -100,6 +100,7 @@ expectations without running either program. `integrity_tests.blood` replays
 H3 detector edits against frozen controls; `retention_tests.blood` checks F3
 interruption and retention. `installation_tests.blood` holds the offline
 A1–A4 cases, including the #5 launch versus mapping-gap controls.
+`dependency_tests.blood` compares synthetic D1 and D3 dependency traces.
 [manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
 uses synthetic custody only. [measurement.blood](../../obcs/measurement.blood)
@@ -290,6 +291,7 @@ obcs/benchmark.blood
 obcs/benchmark_tests.blood
 obcs/campaign-v1.json
 obcs/controls_tests.blood
+obcs/dependency_tests.blood
 obcs/fixtures.blood
 obcs/fixtures_tests.blood
 obcs/installation_tests.blood
@@ -322,7 +324,7 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/benchmark.blood obcs/benchmark_tests.blood obcs/controls_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
+  for file in obcs/benchmark.blood obcs/benchmark_tests.blood obcs/controls_tests.blood obcs/dependency_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
       obcs/installation_tests.blood obcs/integrity_tests.blood obcs/retention_tests.blood obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
     mv "$file" held
     git add -u obcs
@@ -341,8 +343,8 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require 20
-`Recheck the package inventory` refusals (18 missing files from the loop
+Expect exit 0 and `Layout and both routes checked`. Require 21
+`Recheck the package inventory` refusals (19 missing files from the loop
 above, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,

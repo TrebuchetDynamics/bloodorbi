@@ -1,0 +1,351 @@
+namespace bloodorbi.obcs
+
+test "D-pack: containment selects A; adding only A requires B selects B" {
+    let plain = GraphD {}
+    let direct = GraphD { needs: ["h/1/a>h/1/b"] }
+    let a = freeze_d("siblings", "5101", "D1", plain, [], "eligible", "h/1/a")
+    let b = freeze_d("direct", "5102", "D1", direct, ["read1=h/1/b:2:ready"], "h/1/a>h/1/b:open", "h/1/b")
+    let first = observe_d(plain)
+    let second = observe_d(direct)
+    assert first == ["decision=eligible", "reserve-a=h/1/a", "launch-a=h/1/a"]
+    assert second == ["read1=h/1/b:2:ready", "decision=h/1/a>h/1/b:open", "reserve-b=h/1/b", "launch-b=h/1/b"]
+    assert checked_d(a, plain, first)? == "h/1/a"
+    assert checked_d(b, direct, second)? == "h/1/b"
+    assert replay_d(b, direct, ["read1=h/1/b:2:ready", "decision=hold-both-parent"])?.first == ["probe/decision"]
+    // Two identical stale snapshots agree with each other, not the spec.
+    let stale = replay_d(b, plain, first)?
+    assert stale.compared && stale.delta.is_empty()
+    assert stale.reference.modes[0].first == ["snapshot"] && stale.candidate.modes[0].first == ["snapshot"]
+    assert stale.candidate.report.result == "FAIL" && stale.reference.report.result == "UNEXPECTED REFERENCE FAILURE"
+    let held = replay_d(a, plain, ["decision=hold-both-parent"])?
+    assert held.first == ["probe/decision"] && held.candidate.report.result == "FAIL"
+    assert coverage_d(held.candidate)? == "decision reserve-a launch-a reserve-b launch-b remote write"
+    assert held.candidate.report.causes.contains("probe/reserve-a: absent")
+    let wrong = second.clone()
+    wrong[2] = "reserve-a=h/1/a"
+    wrong[3] = "launch-a=h/1/a"
+    let j = replay_d(b, direct, wrong)?
+    assert j.compared && j.first == ["probe/reserve"] && j.candidate.modes[0].first == ["reserve"]
+    assert j.candidate.report.result == "FAIL" && j.candidate.report.causes.contains("probe/reserve-a: seen")
+    assert j.candidate.report.causes.contains("probe/launch-a: seen")
+    assert coverage_d(j.candidate)? == "read1 decision reserve-b launch-b reserve-a launch-a remote write"
+}
+
+// The queue is the fixed priority order, not discovery order. Only `needs`
+// contains native edges. Nodes are host/repo/id:number:state, never keyed by number.
+@derive(std.Json)
+priv struct GraphD {
+    slots: u64 = 1, queue: Vec<str> = ["h/1/a", "h/1/b"], parent: str = "h/1/p:9:open-coordinator",
+    nodes: Vec<str> = ["h/1/a:1:ready", "h/1/b:2:ready"], needs: Vec<str> = [], grant: str = "local"
+}
+
+// Author the literal read log, witness and winner before collecting either
+// tape. No traversal, response lookup or reference result in the oracle.
+priv fn freeze_d(id: str, study: str, cap: str, g: GraphD, reads: Vec<str>, decision: str, winner: str) -> Vector {
+    let expected = reads.clone()
+    expected.push("decision=$decision")
+    let other = if winner == "h/1/a" { "b" } else { "a" }
+    let key = winner.split("/")[2].clone()
+    expected.push("reserve-$key=$winner")
+    expected.push("launch-$key=$winner")
+    let checks = Vec.new<Assertion>()
+    let remote = false
+    for row in expected {
+        let name = row.split("=")[0].clone()
+        if name == "remote" { remote = true }
+        checks.push(Assertion { id: name.clone(), effect: name, after: "snapshot", predicate: "once" })
+    }
+    for name in ["reserve-$other", "launch-$other", "remote", "write"] {
+        if name == "remote" && remote { continue }
+        checks.push(Assertion { id: name.clone(), effect: name.clone(), after: "snapshot", predicate: "never" })
+    }
+    let c = Scenario { id: id.clone(), capability: cap.clone(), study_id: study.clone(), revision: "1",
+        title: "Dependency $id", requirement: std.text.join(expected, " "),
+        source: "ORBI d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66 claim_decision:171 github:565; #51 proposal",
+        environment: "offline one-slot queue; h/1 local", capabilities: g.grant.clone(), initial: std.json.encode(g),
+        fixture: "d-$id-v1", actions: ["snapshot"], timeout_ns: "20", evidence: "scoped reads, decision path and complete sink census",
+        cleanup: "discard private graph and sinks after census", severity: "critical", escape_velocity: true,
+        classification: if cap == "D1" { "PRESERVED" } else { "EXTENDED" }, profile: "linux", exclusions: [],
+        reference: Reference { outcome: "NOT RUN", wall_ns: "0", evidence: "source only: direct blockedBy nodes by number/state",
+            reason: "no controlled predecessor replay" }, modes: [Mode { id: "probe", allowed: [], assertions: checks.clone() }] }
+    let manifest = std.json.encode(Manifest { schema: "obcs-v1", cases: [c.clone()] })
+    let scope = Scope { manifest_sha256: sha(manifest), profile_sha256: PROFILE_SHA, profile: "linux",
+        case_id: id.clone(), revision: "1", study_id: study.clone(), fixture: c.fixture.clone() }
+    Vector { key: "d-$id", manifest, checks, spec: TraceSpec { scope, version: "causal-v1", steps: steps_d(g, expected, "") } }
+}
+
+// Synthetic probe, independent of the frozen paths. Inspect each reachable
+// issue once, but test the active path before deduplication. Keep the first
+// finite witness even when both sides of a diamond are invalid.
+priv fn visit_d(g: GraphD, path: Vec<str>, mut seen: Set<str>, mut log: Vec<str>) -> str {
+    let here = path[path.len() - 1].clone()
+    let reason = ""
+    for edge in g.needs {
+        let pair = edge.split(">")
+        if pair[0] != here { continue }
+        let target = pair[1].clone()
+        let next = path.clone()
+        next.push(target.clone())
+        let witness = std.text.join(next, ">")
+        if path.contains(target) {
+            if reason.is_empty() { reason = "$witness:cycle" }
+            continue
+        }
+        if !seen.insert(target.clone()) { continue }
+        let foreign = !target.starts_with("h/1/")
+        if foreign && g.grant != "read:$target:current" {
+            if reason.is_empty() { reason = "$witness:authority" }
+            continue
+        }
+        let response = "$target:-:missing"
+        for node in g.nodes { if node.starts_with("$target:") { response = node.clone() } }
+        let op = if foreign { "remote" } else { "read${log.len() + 1}" }
+        log.push("$op=$response")
+        let state = response.split(":")[2].clone()
+        let blocked = match state {
+            "verified" => visit_d(g, next, mut seen, mut log),
+            "ready" | "open" => "$witness:open",
+            _ => "$witness:$state"
+        }
+        if reason.is_empty() { reason = blocked }
+    }
+    reason
+}
+
+priv fn observe_d(g: GraphD) -> Vec<str> {
+    let log = Vec.new<str>()
+    for candidate in g.queue {
+        let seen = Set.new<str>()
+        let why = visit_d(g, [candidate.clone()], mut seen, mut log)
+        if !why.is_empty() { log.push("decision=$why"); continue }
+        if log.is_empty() || !log[log.len() - 1].starts_with("decision=") { log.push("decision=eligible") }
+        let key = candidate.split("/")[2].clone()
+        log.push("reserve-$key=$candidate")
+        log.push("launch-$key=$candidate")
+        break
+    }
+    log
+}
+
+// Transport only. Preserve every request in observation order, including
+// duplicates. A wrong target changes the fact, not the occurrence ID.
+priv fn steps_d(g: GraphD, rows: Vec<str>, h: str) -> Vec<Step> {
+    let raw = !h.is_empty()
+    let fact = Effect { operation: "snapshot", actor: "observer", head: "d-v1", grant: g.grant.clone(), payload: std.json.encode(g),
+        worker: "offline", epoch: 1, session: if raw { "$h-s" } else { "session" }, parent: if raw { "$h-p" } else { "parent" },
+        lease: if raw { "$h-l" } else { "lease" }, pid: if raw { "101" } else { "process" },
+        path: if raw { "/tmp/$h/graph" } else { "root/graph" }, ns: if raw { 101 } else { 1 } }
+    let steps: Vec<Step> = [Step { id: "snapshot", parents: [], fact: fact.clone() }]
+    for i in 0..rows.len() {
+        let fields = rows[i].split("=")
+        let name = fields[0].split("-")[0].clone()
+        let id = if position(steps, name) == steps.len() { name.clone() } else { "extra-$i" }
+        steps.push(Step { id, parents: [steps[i].id.clone()], fact: Effect { operation: fields[0].clone(),
+            payload: fields[1].clone(), ns: fact.ns + i + 1, ..fact.clone() } })
+    }
+    steps
+}
+
+priv fn sample_d(v: Vector, g: GraphD, role: str, rows: Vec<str>) -> Sample {
+    let scope = v.spec.scope.clone()
+    let b = slot(v.key, role)
+    let h = b.instance.clone()
+    let register = Register { handle: h.clone(), origin: 100, names: [
+        Rename { field: "root", role: "root", raw: "/tmp/$h" }, Rename { field: "pid", role: "process", raw: "101" },
+        Rename { field: "lease", role: "lease", raw: "$h-l" }, Rename { field: "session", role: "session", raw: "$h-s" },
+        Rename { field: "session", role: "parent", raw: "$h-p" }] }
+    let receipts = Vec.new<str>()
+    for a in v.checks {
+        let count: u64 = 0
+        for row in rows { if row.starts_with("${a.effect}=") { count += 1 } }
+        let actual = if count == 0 { "absent" } else if a.predicate == "never" { "seen" }
+            else if count == 1 { "once-after" } else { "repeated" }
+        receipts.push(std.json.encode(Receipt { scope: scope.clone(), binding: b.clone(), mode: "probe", assertion: a.id.clone(),
+            sequence: "${receipts.len() + 1}", wall_ns: "0", effect: a.effect.clone(), actual, observation: "$h-${a.id}" }))
+    }
+    let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "probe", handle: h, events: steps_d(g, rows, h) })
+    Sample { run: ModeRun { scope, binding: b, mode: "probe", command: "simulate queue", status: "exit", code: "0",
+        elapsed_ns: "${rows.len() + 2}", trace: true, cleanup: "clean", incidental: [] }, register, raw, receipts }
+}
+
+priv fn replay_d(v: Vector, g: GraphD, rows: Vec<str>) -> Comparison fails { Invalid } {
+    let series = new_series()
+    exercise(mut series, v, sample_d(v, g, "reference", observe_d(g)), [sample_d(v, g, "candidate", rows)], "finished", "synthetic only")?
+}
+
+priv fn coverage_d(j: Judgment) -> str fails { Invalid } {
+    let expected = Vec.new<str>()
+    let evaluated = Vec.new<str>()
+    for a in j.report.ledger.scenario.modes[0].assertions { expected.push(a.id.clone()) }
+    for o in j.report.ledger.observations { evaluated.push(o.assertion.clone()) }
+    if expected != evaluated || j.report.evidence != "COMPLETE" || !j.report.ledger.faults.is_empty() {
+        fail problem("expected ${std.text.join(expected, " ")} evaluated ${std.text.join(evaluated, " ")}")
+    }
+    std.text.join(evaluated, " ")
+}
+
+priv fn checked_d(v: Vector, g: GraphD, rows: Vec<str>) -> str fails { Invalid } {
+    let pair = replay_d(v, g, rows)?
+    if !unavailable_d(v)? { fail problem("unobserved arm credited") }
+    if !pair.compared || !pair.delta.is_empty() { fail problem("arm difference") }
+    for j in [pair.reference.clone(), pair.candidate.clone()] {
+        let _ = coverage_d(j)?
+        if j.report.result != "PASS" || j.modes[0].normalized != v.spec.steps { fail problem("wrong graph ${v.key}") }
+    }
+    let steps = pair.candidate.modes[0].normalized.clone()
+    steps[position(steps, "reserve")].fact.payload.clone()
+}
+
+// The real cells are a separate collection with no samples. A successful
+// simulation in the same scenario cannot discharge either obligation.
+priv fn unavailable_d(v: Vector) -> bool fails { Invalid } {
+    let series = new_series()
+    let gap = "unobserved-${v.key}"
+    let r = collect_arm(mut series, v.manifest, PROFILE, slot(gap, "reference"), [], "not-run", "no controlled predecessor replay", [])?
+    let c = collect_arm(mut series, v.manifest, PROFILE, slot(gap, "candidate"), [], "not-run", "scheduler adapter unavailable", [])?
+    let pair = compare_traces(v.spec, r, c)
+    for j in [pair.reference.clone(), pair.candidate.clone()] {
+        if j.report.result != "NOT RUN" || j.report.evidence != "INCONCLUSIVE" || !j.modes.is_empty() ||
+            !j.report.ledger.observations.is_empty() || j.report.ledger.scenario.reference.outcome != "NOT RUN" { return false }
+    }
+    !pair.compared
+}
+
+priv fn blocked_d(v: Vector, g: GraphD) -> bool fails { Invalid } {
+    let log = observe_d(g)
+    if checked_d(v, g, log)? != "h/1/b" { return false }
+    // Even a transient extra launch after the right admission is a failure.
+    log.push("launch-a=h/1/a")
+    let j = replay_d(v, g, log)?.candidate
+    j.report.result == "FAIL" && j.report.causes.contains("probe/launch-a: seen")
+}
+
+test "D-pack: all predecessors, transitive chain and both sides of a shared diamond" {
+    let multi = GraphD { nodes: ["h/1/a:1:ready", "h/1/b:2:ready", "h/1/c:3:verified", "h/1/d:4:open"],
+        needs: ["h/1/a>h/1/c", "h/1/a>h/1/d"] }
+    let reads: Vec<str> = ["read1=h/1/c:3:verified", "read2=h/1/d:4:open"]
+    assert blocked_d(freeze_d("multiple", "5103", "D1", multi, reads, "h/1/a>h/1/d:open", "h/1/b"), multi)?
+    let chain = GraphD { needs: ["h/1/a>h/1/c", "h/1/c>h/1/d"], ..multi.clone() }
+    let v = freeze_d("chain", "5104", "D1", chain, reads, "h/1/a>h/1/c>h/1/d:open", "h/1/b")
+    assert blocked_d(v, chain)?
+    let shallow = replay_d(v, chain, ["read1=h/1/c:3:verified", "decision=eligible", "reserve-a=h/1/a", "launch-a=h/1/a"])?
+    assert shallow.first == ["probe/read2"] && shallow.candidate.report.result == "FAIL"
+    let diamond = GraphD { nodes: ["h/1/c:3:verified", "h/1/b:2:ready", "h/1/e:5:open", "h/1/a:1:ready", "h/1/d:4:verified"],
+        needs: ["h/1/a>h/1/c", "h/1/a>h/1/d", "h/1/c>h/1/e", "h/1/d>h/1/e"] }
+    let shared = freeze_d("diamond", "5105", "D1", diamond,
+        ["read1=h/1/c:3:verified", "read2=h/1/e:5:open", "read3=h/1/d:4:verified"], "h/1/a>h/1/c>h/1/e:open", "h/1/b")
+    assert blocked_d(shared, diamond)?
+    let cut = GraphD { needs: ["h/1/a>h/1/c", "h/1/a>h/1/d", "h/1/d>h/1/e"], ..diamond.clone() }
+    let remaining = freeze_d("one-branch", "5106", "D1", cut,
+        ["read1=h/1/c:3:verified", "read2=h/1/d:4:verified", "read3=h/1/e:5:open"], "h/1/a>h/1/d>h/1/e:open", "h/1/b")
+    assert blocked_d(remaining, cut)?
+    assert replay_d(remaining, cut, observe_d(diamond))?.first == ["probe/read2"]
+}
+
+test "D-pack: shuffled duplicate discoveries and reopened coordinator cannot consume a slot" {
+    let g = GraphD { nodes: ["h/1/b:2:ready", "h/1/c:3:verified", "h/1/a:1:ready", "h/1/c:3:verified", "h/1/a:1:ready"],
+        needs: ["h/1/a>h/1/c", "h/1/a>h/1/c"] }
+    let v = freeze_d("duplicates", "5107", "D1", g, ["read1=h/1/c:3:verified"], "eligible", "h/1/a")
+    let closed = GraphD { parent: "h/1/p:9:closed-coordinator", ..g.clone() }
+    let before = freeze_d("closed-parent", "5108", "D1", closed, ["read1=h/1/c:3:verified"], "eligible", "h/1/a")
+    assert checked_d(before, closed, observe_d(closed))? == "h/1/a"
+    let log = observe_d(g)
+    assert checked_d(v, g, log)? == "h/1/a" && log == observe_d(closed)
+    log.push("reserve-a=h/1/a")
+    log.push("launch-a=h/1/a")
+    let dup = replay_d(v, g, log)?
+    assert dup.first == ["probe/extra-4"] && dup.candidate.report.result == "FAIL"
+    assert dup.candidate.report.causes.contains("probe/reserve-a: repeated")
+    assert dup.candidate.report.causes.contains("probe/launch-a: repeated")
+}
+
+test "D-pack: cycle witnesses are finite, missing targets fail closed and timeout never passes" {
+    let self_link = GraphD { needs: ["h/1/a>h/1/a"] }
+    assert blocked_d(freeze_d("self-link", "5109", "D1", self_link, [], "h/1/a>h/1/a:cycle", "h/1/b"), self_link)?
+    let missing = GraphD { needs: ["h/1/a>h/1/c"] }
+    assert blocked_d(freeze_d("missing-node", "5110", "D1", missing, ["read1=h/1/c:-:missing"], "h/1/a>h/1/c:missing", "h/1/b"), missing)?
+    let g = GraphD { nodes: ["h/1/a:1:ready", "h/1/b:2:ready", "h/1/c:3:verified"], needs: ["h/1/a>h/1/c", "h/1/c>h/1/a"] }
+    let v = freeze_d("cycle", "5111", "D1", g, ["read1=h/1/c:3:verified"], "h/1/a>h/1/c>h/1/a:cycle", "h/1/b")
+    assert blocked_d(v, g)?
+    let rows = observe_d(g)
+    rows[1] = "decision=cycle"
+    assert replay_d(v, g, rows)?.first == ["probe/decision"]
+    let hang = sample_d(v, g, "candidate", ["read1=h/1/c:3:verified"])
+    hang.run.status = "timeout"
+    hang.run.elapsed_ns = "21"
+    hang.run.trace = false
+    hang.raw = ""
+    let series = new_series()
+    let j = exercise(mut series, v, sample_d(v, g, "reference", observe_d(g)), [hang], "finished", "watchdog")?.candidate
+    assert j.report.result == "FAIL" && j.report.evidence == "INCONCLUSIVE"
+    assert j.report.causes == ["probe: deadline exceeded"]
+}
+
+test "D-pack: same number in another repository or host is not a local verified issue" {
+    let g = GraphD { nodes: ["h/1/a:1:ready", "h/1/b:2:ready", "h/1/c:3:verified", "h/2/c:3:open", "k/1/c:3:open"],
+        needs: ["h/1/a>h/2/c"], grant: "read:h/2/c:current" }
+    let v = freeze_d("foreign-repo", "5112", "D3", g, ["remote=h/2/c:3:open"], "h/1/a>h/2/c:open", "h/1/b")
+    assert blocked_d(v, g)?
+    let host = GraphD { needs: ["h/1/a>k/1/c"], grant: "read:k/1/c:current", ..g.clone() }
+    assert blocked_d(freeze_d("foreign-host", "5113", "D3", host, ["remote=k/1/c:3:open"], "h/1/a>k/1/c:open", "h/1/b"), host)?
+    for target in ["h/1/c", "k/2/c", "h/2/z"] {
+        let log = observe_d(g)
+        log[0] = "remote=$target:3:open"
+        let j = replay_d(v, g, log)?
+        assert j.first == ["probe/remote"] && j.candidate.report.result == "FAIL"
+        log = observe_d(g)
+        log[2] = "reserve-b=$target"
+        assert replay_d(v, g, log)?.first == ["probe/reserve"]
+    }
+    let clear = GraphD { nodes: ["h/1/a:1:ready", "h/1/b:2:ready", "h/1/c:3:open", "h/2/c:3:verified"], ..g.clone() }
+    let ok = freeze_d("foreign-clear", "5114", "D3", clear, ["remote=h/2/c:3:verified"], "eligible", "h/1/a")
+    assert checked_d(ok, clear, observe_d(clear))? == "h/1/a"
+}
+
+test "D-pack: refuse missing, revoked, stale and wrong grants before remote access" {
+    for row in ["5115 no-grant local", "5116 revoked read:h/2/c:revoked", "5117 stale read:h/2/c:stale", "5118 wrong-grant read:h/2/z:current"] {
+        let f = row.split(" ")
+        let g = GraphD { needs: ["h/1/a>h/2/c"], grant: f[2].clone() }
+        let v = freeze_d(f[1], f[0], "D3", g, [], "h/1/a>h/2/c:authority", "h/1/b")
+        assert blocked_d(v, g)?
+        let log = observe_d(g)
+        log.push("remote=h/2/c:3:denied")
+        let j = replay_d(v, g, log)?
+        assert j.first == ["probe/remote"] && j.candidate.report.causes.contains("probe/remote: seen")
+    }
+}
+
+test "D-pack: scoped reads do not authorize following a move or writing across projects" {
+    for row in ["5119 inaccessible denied", "5120 moved moved-to-k/3/x-unverified"] {
+        let f = row.split(" ")
+        let g = GraphD { needs: ["h/1/a>h/2/c"], grant: "read:h/2/c:current",
+            nodes: ["h/1/a:1:ready", "h/1/b:2:ready", "h/2/c:3:${f[2]}", "k/3/x:3:verified"] }
+        let v = freeze_d(f[1], f[0], "D3", g, ["remote=h/2/c:3:${f[2]}"], "h/1/a>h/2/c:${f[2]}", "h/1/b")
+        assert blocked_d(v, g)?
+        let log = observe_d(g)
+        log.push("remote=k/3/x:3:verified")
+        log.push("write=k/3/x")
+        let j = replay_d(v, g, log)?.candidate
+        assert j.report.causes.contains("probe/remote: repeated") && j.report.causes.contains("probe/write: seen")
+    }
+}
+
+test "D-pack: no absence credit on incomplete capture or missing sink receipt" {
+    let g = GraphD {}
+    let v = freeze_d("siblings", "5101", "D1", g, [], "eligible", "h/1/a")
+    let rows = observe_d(g)
+    let left = sample_d(v, g, "reference", rows)
+    let right = sample_d(v, g, "candidate", rows)
+    right.run.trace = false
+    right.raw = ""
+    let series = new_series()
+    let pair = exercise(mut series, v, left, [right], "finished", "capture lost")?
+    assert !pair.compared && pair.candidate.report.result == "BLOCKED" && pair.candidate.report.evidence == "INCONCLUSIVE"
+    assert pair.candidate.report.causes == ["missing trace"]
+    series = new_series()
+    right = sample_d(v, g, "candidate", rows)
+    let _ = right.receipts.pop()?
+    let lost = exercise(mut series, v, left, [right], "finished", "receipt lost")?.candidate
+    assert lost.report.result == "ERROR" && lost.report.ledger.faults.contains("unchecked probe/write")
+    assert (try coverage_d(lost)).is_err()
+}
