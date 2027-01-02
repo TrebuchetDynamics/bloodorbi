@@ -1,0 +1,45 @@
+namespace bloodorbi
+
+// Independent wire reader: the driver names each capture with its real exit.
+@derive(std.Json, Eq)
+struct Check { name: str, code: u8, reason: str }
+@derive(std.Json)
+struct Document {
+    schema_version: u8, command: str, status: str, code: u8, reason: str, checks: Vec<Check>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = std.os.args()[0].clone()
+    let linux = Check { name: "platform", code: 0, reason: "Linux x86-64" }
+    let git = Check { name: "git", code: 0, reason: "Git executable found" }
+    for (id, command, status, reason) in [
+        ("0-version", "version", "ok", "bloodorbi 0.1.0-dev"),
+        ("0-flag", "version", "ok", "bloodorbi 0.1.0-dev"),
+        ("2-bogus", "unknown", "usage", "Unknown command. Usage: bloodorbi version | --version"),
+        ("2-invalid", "unknown", "usage", "Unknown command. Usage: bloodorbi version | --version"),
+        ("2-format", "unknown", "usage", "Unknown command. Usage: bloodorbi version | --version"),
+        ("0-ready", "doctor", "ok", "Checks passed"),
+        ("1-denied", "doctor", "failed", "Check Git access and execute permissions"),
+        ("3-missing", "doctor", "blocked", "Install Git on PATH"),
+        ("3-repeat", "doctor", "blocked", "Install Git on PATH"),
+        ("4-incompatible", "doctor", "unsupported", "Use a regular Git executable"),
+        ("4-platform", "doctor", "unsupported", "Use Linux x86-64")
+    ] {
+        let raw = std.sys.Fs.read_text("$dir/$id")?
+        let doc = std.json.decode<Document>(raw)?
+        let checks: Vec<Check> = []
+        if command == "doctor" {
+            checks = [linux.clone(), git.clone()]
+            if id == "4-platform" { checks[0] = Check { name: "platform", code: 4, reason: reason.clone() } }
+            else if id != "0-ready" { checks[1] = Check { name: "git", code: doc.code, reason: reason.clone() } }
+        }
+        if doc.schema_version != 1 || doc.command != command || doc.status != status ||
+            !id.starts_with("${doc.code}-") || doc.reason != reason || doc.checks != checks ||
+            raw != "${std.json.encode(doc)}\n" {
+            std.sys.Stdio.eprintln("Unexpected CLI document: $id")
+            return 1
+        }
+        std.sys.Stdio.write_out("Checked $id: $status\n")?
+    }
+    0
+}

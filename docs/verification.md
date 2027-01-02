@@ -33,11 +33,12 @@ git status --porcelain
 ```
 
 Expect Blood 0.0.28, `Offline toolchain smoke passed`, zero lint findings,
-44 native tests executed and passed (three CLI and 41 execution, none skipped
+48 native tests executed and passed (seven CLI and 41 execution, none skipped
 or refused), an ELF 64-bit x86-64 executable and `Native CLI smoke passed`.
-The CLI tests call `main`
-with Blood's test argument and capture layers. The shell only drives tools and
-checks the real process boundary; YAML provisions the Ubuntu job. Test verdict
+The CLI tests use Blood's argument, memory filesystem and capture layers
+and check mixed findings in different orders. The shell drives tools and
+observes processes; an independent [Blood reader](../scripts/check-cli.blood)
+checks the release binary's JSON. YAML provisions the Ubuntu job. Test verdict
 reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
@@ -343,10 +344,17 @@ To reproduce the compiler stages or rebuild offline with the verified cache:
 file build/bloodorbi
 ```
 
-The smoke stage runs these commands with `env -i`, only `PATH=/usr/bin:/bin`
-and a fresh empty `HOME` also used as the working directory. It follows children
-with `strace`, forces network syscalls to fail with `EPERM`, requires an empty
-network trace and removes each home with `rmdir` (fails if nonempty).
+The smoke stage runs the release binary with `env -i`, a test-owned search
+path and a fresh empty `HOME` also used as the working directory. `strace`
+follows children, forces network syscalls to fail with `EPERM` and records
+file, network, input and launch activity. Reject network attempts, worker
+creation, another exec, stdin reads and filesystem mutations, even if the
+final home is empty. Require `rmdir` cleanup. These checks witness this
+binary and fixtures; they aren't a sandbox.
+
+### Historical #5 mapping
+
+Keep these four human observations byte-exact (final LF, other stream empty):
 
 | Command | Exit | Only output |
 | --- | ---: | --- |
@@ -355,9 +363,42 @@ network trace and removes each home with `rmdir` (fails if nonempty).
 | `build/bloodorbi` | 0 | stdout: `Usage: bloodorbi version \| --version` |
 | `build/bloodorbi bogus` | 2 | stderr: `Unknown command. Usage: bloodorbi version \| --version` |
 
-Use `version` instead of `bogus` to recover. These cases preserve the identity,
-help and error examples for a future OBCS A / version comparison, not a
-conformance result.
+Use `version` instead of `bogus` to recover.
+
+### Candidate diagnostics (#84)
+
+The [command reference](../README.md#command-reference) defines the v1 wire
+format. These are separate candidate probes, **not** changes to the
+[frozen #5 map or synthetic expectations](obcs/results.md#frozen-inputs-and-observations).
+No parity result follows. Compare both identity spellings and bare help as
+above (4601–4603); retain the human usage error (4604). For A2 exercise the
+following through `timeout 300 scripts/verify`:
+
+- With a separate empty absolute `PATH`, require `doctor --json`,
+  `bogus --json`, `bogus`, `doctor --json` to exit **3, 2, 2, 3**. Both
+  missing-Git captures must match byte for byte (4616 candidate probe).
+  The JSON usage error names `unknown`, has no checks and does not probe
+  the platform or Git. Human `doctor` reports both checks on stderr at 3.
+- Check both version forms with `--json`. Reject an extra non-UTF-8 argument
+  and an unknown `--json=...` format at 2 without exposing the canary.
+- Put a directory, non-executable file and then executable file named `git`
+  on the private path: expect 4, 1 and 0 respectively. The fixture contains
+  invalid bytes; never run it. Check human success too (4605 candidate probe).
+  With that executable present, Blood's `OS=Windows_NT` Env simulation
+  suppresses host architecture discovery: expect 4 with the Git result
+  retained. This exercises unsupported handling, **not** the 4624 x86-64-v2
+  fault or a run on another OS.
+
+Each machine call requires empty stderr. The reader decodes each stdout
+capture, compares its code to the recorded process exit, checks every field
+and requires exact single-document re-encoding plus LF. For just the native
+negative and aggregation cases after bootstrap:
+
+```sh
+(cd bloodorbi && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'doctor:')
+```
+
+Expect four executed and passed.
 
 ## Diagnose a failure
 
@@ -371,7 +412,7 @@ conformance result.
   reports `failed=1`. Fix the behavior and rerun `scripts/verify`.
 
 To prove failure propagation after bootstrap, run this separate negative
-control. Expect exit **1**, `2 != 0`, 43 passed and one failed, before the
+control. Expect exit **1**, `2 != 0`, 47 passed and one failed, before the
 release build. Only the disposable copy is changed and discarded.
 
 ```sh

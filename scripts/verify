@@ -27,31 +27,88 @@ esac
 
 work=$(mktemp -d "$PWD/build/smoke.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-smoke() {
+mkdir "$work/empty" "$work/json" "$work/private-canary"
+search=$work/empty
+host=OS
+probe() {
     expected=$1; shift
     mkdir "$work/home"
     status=0
     timeout 10 env -i -C "$work/home" HOME="$work/home" PATH=/usr/bin:/bin \
-        strace -f -qq -e signal=none -e trace=%net -e inject=%net:error=EPERM \
-        -o "$work/network" "$PWD/build/bloodorbi" "$@" >"$work/out" 2>"$work/err" || status=$?
+        strace -E PATH="$search" -E "$host" -f -qq -s 4096 -e signal=none \
+        -e trace=%net,%file,uname,read,clone,clone3,fork,vfork,ftruncate,fchmod,fchown \
+        -e inject=%net:error=EPERM -o "$work/trace" "$PWD/build/bloodorbi" "$@" \
+        </dev/null >"$work/out" 2>"$work/err" || status=$?
+    rmdir "$work/home"
+    test "$status" = "$expected" || { echo "Expected exit $expected, got $status" >&2; exit 1; }
+    # Only the initial exec, loader reads and metadata lookups are expected.
+    # In particular reject even transient writes, networking and child creation.
+    awk -v code="$status" '
+        NR == 1 && $2 ~ /^execve\(/ { next }
+        code == 2 && ($2 ~ /^uname\(/ || /\/git"/) { exit 1 }
+        $2 ~ /^read\([1-9]/ { next }
+        $2 ~ /^(access|newfstatat|stat|statx|uname)\(/ { next }
+        $2 ~ /^openat\(/ && /O_RDONLY/ && !/O_CREAT|O_TRUNC|O_TMPFILE/ { next }
+        { exit 1 }
+        END { if (!NR) exit 1 }
+    ' "$work/trace" || { echo 'Missing trace or unexpected CLI effect' >&2; exit 1; }
+}
+
+human() {
+    line=$1; shift
+    probe "$@"
+    printf '%s\n' "$line" >"$work/expected"
+    if [ "$status" = 0 ]; then
+        test ! -s "$work/err"; cmp "$work/expected" "$work/out"
+    else
+        test ! -s "$work/out"; cmp "$work/expected" "$work/err"
+    fi
+    shift
     echo "bloodorbi${*:+ $*} (exit $status)"
     cat "$work/out"
     cat "$work/err" >&2
-    test -f "$work/network" && test ! -s "$work/network" || {
-        echo 'Missing trace or attempted network access' >&2; exit 1
-    }
-    rmdir "$work/home"
-    test "$status" = "$expected" || { echo "Expected exit $expected" >&2; exit 1; }
-    if [ "$expected" = 0 ]; then
-        test -s "$work/out" && test ! -s "$work/err" || { echo 'Expected stdout only' >&2; exit 1; }
-    else
-        test -s "$work/err" && test ! -s "$work/out" || { echo 'Expected stderr only' >&2; exit 1; }
-    fi
 }
-smoke 0 version
-mv "$work/out" "$work/version"
-smoke 0 --version
-cmp "$work/version" "$work/out"
-smoke 0
-smoke 2 bogus
+
+machine() {
+    label=$1; shift
+    probe "$@"
+    test ! -s "$work/err" || { echo "$label: unexpected stderr" >&2; exit 1; }
+    mv "$work/out" "$work/json/$status-$label"
+}
+
+human 'bloodorbi 0.1.0-dev' 0 version
+human 'bloodorbi 0.1.0-dev' 0 --version
+human 'Usage: bloodorbi version | --version' 0
+machine missing 3 doctor --json
+machine bogus 2 bogus --json
+human 'Unknown command. Usage: bloodorbi version | --version' 2 bogus
+machine repeat 3 doctor --json
+cmp "$work/json/3-missing" "$work/json/3-repeat"
+human 'doctor: blocked
+platform: Linux x86-64
+git: Install Git on PATH' 3 doctor
+machine version 0 version --json
+machine flag 0 --version --json
+machine invalid 2 doctor "$(printf 'private-canary\377')" --json
+machine format 2 doctor --json=private-canary
+rmdir "$work/empty"
+
+# Synthetic Git entries: metadata only, never launch even the executable.
+search=$work/private-canary
+mkdir "$search/git"
+machine incompatible 4 doctor --json
+rmdir "$search/git"
+printf 'private-canary\377' >"$search/git"
+machine denied 1 doctor --json
+chmod 700 "$search/git"
+machine ready 0 doctor --json
+human 'doctor: ok
+platform: Linux x86-64
+git: Git executable found' 0 doctor
+# Blood's Env layer supports this incompatible-host simulation on Linux.
+host=OS=Windows_NT
+machine platform 4 doctor --json
+rm "$search/git"
+rmdir "$search"
+timeout 60 scripts/blood run --offline scripts/check-cli.blood -- "$work/json"
 echo 'Native CLI smoke passed (empty homes, no network calls)'
