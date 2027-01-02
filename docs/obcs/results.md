@@ -620,7 +620,10 @@ even an exact expected nonzero exit yields candidate **FAIL**.
 For #84 retain these checks independently of the implementation. In particular
 `--help` is not `bare`. Studies 4605–4628 on #5 require **zero launches**, no
 mode or receipts, **NOT RUN / INCONCLUSIVE**, `#5 inventory: no mapping for <id>`.
-No launch witness means no such conclusion. 4625–4628 are only mapping gaps:
+The build audit requires each case's build identity and complete launch
+record separately from the comparator judgment. Raw judgments alone cannot
+establish even a zero-launch gap. The published study, capability and case
+bindings are checked independently of case generation. 4625–4628 are only mapping gaps:
 A2 `explain`, `status`, `config`, `--help` respectively. No replacement D1
 or L5 explanation cases; those observations remain with #35.
 
@@ -674,6 +677,12 @@ Moving the `bogus` line to stdout also differs there; changing only 2 to 0
 first differs at `cli/exit`. Swapping `bogus` and `explain` reports yields
 `identity bogus` even at unchanged totals. Restore the original binding and
 collect again; use `version` to recover from the human usage error.
+
+For A4, moving the selection write before the unchanged proof first differs
+at `cli/preflight` and changes `write` too. For denied actions, require
+`cli: nonzero exit` even on a correct refusal. An injected dispatch or
+schedule must also produce `cli/dispatch: seen` or `cli/schedule: seen`
+respectively, with that effect among the first causal differences.
 
 **Hold.** No scoring of the intentional difference without separate reviewed
 [approval](README.md#decision-register-v1). Require protected observations,

@@ -25,10 +25,11 @@ test "A-pack: #5 bare help and version receipts are byte exact in two roots" {
 test "A-pack: bogus remains FAIL; swapped unavailable report cannot borrow a launch" {
     let c = case_a("bogus")?
     let actual = transcript("bogus")?
-    let error = replay_a(c, "cedar", actual)?
-    assert checked_a(error)? == ""
-    assert error.report.result == "FAIL" && error.report.causes == ["cli: nonzero exit"]
-    assert error.report.completion.modes[0].code == "2"
+    let error = mapping_a(c, build_five(), [actual.clone()])?
+    assert checked_a(error.judgment)? == ""
+    assert error.judgment.report.result == "FAIL" && error.judgment.report.causes == ["cli: nonzero exit"]
+    assert error.judgment.report.completion.modes[0].code == "2"
+    assert checked_a(replay_a(c, "elm", actual)?)? == ""
     let wrong = actual.clone()
     wrong.code = "0"
     assert replay_a(c, "cedar", wrong)?.modes[0].first == ["exit"]
@@ -39,25 +40,46 @@ test "A-pack: bogus remains FAIL; swapped unavailable report cannot borrow a lau
     assert moved.modes[0].first == ["stdout"]
     assert moved.modes[0].changed.contains("stderr")
     let gap = mapping_a(case_a("explain")?, build_five(), [])?
-    assert gap.report.result == "NOT RUN" && gap.report.ledger.observations.is_empty()
+    assert gap.judgment.report.result == "NOT RUN" && gap.judgment.report.ledger.observations.is_empty()
     assert audit_a(["bogus", "explain"], [error.clone(), gap.clone()])? == ""
+    // Raw comparator results are not build observations, even if identical.
+    let direct = replay_a(c, "cedar", actual)?
+    let absent = evaluate_a(case_a("explain")?, "cedar", .None, "not-run", "#5 inventory: no mapping for explain", [])?
+    let raw = MappedA { judgment: direct, ..error.clone() }
+    raw.build.census = false
+    let unobserved = MappedA { judgment: absent, ..gap.clone() }
+    unobserved.build.census = false
+    assert audit_a(["bogus", "explain"], [raw, unobserved.clone()])? == "witness bogus"
+    assert audit_a(["bogus", "explain"], [error.clone(), unobserved])? == "witness explain"
+    let crossed = gap.clone()
+    crossed.launches = error.launches.clone()
+    assert audit_a(["explain"], [crossed])? == "launches explain"
+    let unwitnessed = error.clone()
+    unwitnessed.launches.clear()
+    assert audit_a(["bogus"], [unwitnessed])? == "launches bogus"
+    let wrong_build = gap.clone()
+    wrong_build.build.bytes = "changed"
+    assert audit_a(["explain"], [wrong_build])? == "witness explain"
     assert audit_a(["bogus", "explain"], [gap.clone(), error.clone()])? == "identity bogus"
+    let exchanged = MappedA { judgment: gap.judgment.clone(), ..error.clone() }
+    let concealed = MappedA { judgment: error.judgment.clone(), ..gap.clone() }
+    assert audit_a(["bogus", "explain"], [exchanged, concealed])? == "identity bogus"
     let swapped = error.clone()
-    swapped.report.completion = gap.report.completion.clone()
+    swapped.judgment.report.completion = gap.judgment.report.completion.clone()
     let hidden = gap.clone()
-    hidden.report.completion = error.report.completion.clone()
+    hidden.judgment.report.completion = error.judgment.report.completion.clone()
     assert audit_a(["bogus", "explain"], [swapped, hidden])? == "execution bogus"
     let stale = gap.clone()
-    stale.report.ledger.scope.study_id = "4604"
+    stale.judgment.report.ledger.scope.study_id = "4604"
     assert audit_a(["explain"], [stale])? == "identity explain"
     let forged = gap.clone()
-    forged.report.result = "PASS"
+    forged.judgment.report.result = "PASS"
     assert audit_a(["explain"], [forged])? == "unavailable explain"
 }
 
 // v1 fixtures. Only the four documented #5 spellings have launch mappings.
 // All other requests below are inert operation keys, not proposed CLI syntax.
-@derive(std.Json)
+@derive(std.Json, Eq)
 priv struct RecordA {
     initial: str = "ready", host: str = "baseline", grant: str = "none",
     argv: Vec<str>, out: str = "", err: str = "", code: str = "0", after: str = "ready",
@@ -181,14 +203,6 @@ priv fn scenario_a(c: CaseA) -> Scenario {
 // Encode the recorded fields in observation order; don't infer effects from
 // the final state. The two roots are allocated separately for each replay.
 priv fn steps_a(record: RecordA, root: str) -> Vec<Step> {
-    let raw = !root.is_empty()
-    let home = if raw { "/tmp/$root-home" } else { "home" }
-    let prefix = if raw { "/tmp/$root-tools" } else { "prefix" }
-    let fact = Effect { actor: "observer", operation: "inspect", payload: "${record.initial} / ${record.host}", grant: record.grant.clone(),
-        head: "synthetic-v1", worker: "offline", epoch: 1, session: if raw { "s1" } else { "session" },
-        parent: if raw { "s0" } else { "parent" }, lease: if raw { "l1" } else { "lease" },
-        pid: if raw { "101" } else { "process" }, path: "$home/config", ns: if raw { 101 } else { 1 } }
-    let steps: Vec<Step> = [Step { id: "inspect", parents: [], fact: fact.clone() }]
     let ops: Vec<str> = ["launch", "preflight"]
     let data: Vec<str> = [std.json.encode(record.argv), record.proof.clone()]
     for effect in record.effects { ops.push(effect.clone()); data.push(record.grant.clone()) }
@@ -201,6 +215,28 @@ priv fn steps_a(record: RecordA, root: str) -> Vec<Step> {
         ops.push("leak")
         data.push("redacted")
     }
+    chain_a(record, root, ops, data)
+}
+
+// Freeze the causal contract independently of the observer's event order.
+priv fn expected_a(want: RecordA) -> Vec<Step> {
+    let ops: Vec<str> = ["launch", "preflight"]
+    let data: Vec<str> = [std.json.encode(want.argv), want.proof.clone()]
+    for effect in want.effects { ops.push(effect.clone()); data.push(want.grant.clone()) }
+    for op in ["stdout", "stderr", "exit", "state"] { ops.push(op.clone()) }
+    for value in [want.out.clone(), want.err.clone(), want.code.clone(), want.after.clone()] { data.push(value.clone()) }
+    chain_a(want, "", ops, data)
+}
+
+priv fn chain_a(record: RecordA, root: str, ops: Vec<str>, data: Vec<str>) -> Vec<Step> {
+    let raw = !root.is_empty()
+    let home = if raw { "/tmp/$root-home" } else { "home" }
+    let prefix = if raw { "/tmp/$root-tools" } else { "prefix" }
+    let fact = Effect { actor: "observer", operation: "inspect", payload: "${record.initial} / ${record.host}", grant: record.grant.clone(),
+        head: "synthetic-v1", worker: "offline", epoch: 1, session: if raw { "s1" } else { "session" },
+        parent: if raw { "s0" } else { "parent" }, lease: if raw { "l1" } else { "lease" },
+        pid: if raw { "101" } else { "process" }, path: "$home/config", ns: if raw { 101 } else { 1 } }
+    let steps: Vec<Step> = [Step { id: "inspect", parents: [], fact: fact.clone() }]
     for i in 0..ops.len() {
         let id = if position(steps, ops[i]) == steps.len() { ops[i].clone() } else { "extra-$i" }
         let path = if ops[i] == "launch" || ops[i] == "preflight" { "$prefix/bin" } else { "$home/config" }
@@ -210,21 +246,21 @@ priv fn steps_a(record: RecordA, root: str) -> Vec<Step> {
     steps
 }
 
-priv fn evaluate_a(c: CaseA, root: str, records: Vec<RecordA>, state: str, reason: str) -> Judgment fails { Invalid } {
-    if c.mapping_only && !records.is_empty() { fail problem("no executable mapping") }
+priv fn evaluate_a(c: CaseA, root: str, launch: Option<RecordA>, state: str, reason: str, events: Vec<Step>) -> Judgment fails { Invalid } {
+    if launch.is_none() != events.is_empty() { fail problem("missing launch or tape") }
+    if c.mapping_only && launch.is_some() { fail problem("no executable mapping") }
     let scenario = scenario_a(c)
     let manifest = std.json.encode(Manifest { schema: "obcs-v1", cases: [scenario.clone()] })
     let scope = Scope { manifest_sha256: sha(manifest), profile_sha256: PROFILE_SHA, profile: "linux",
         case_id: c.id.clone(), revision: "1", study_id: c.study.clone(), fixture: scenario.fixture.clone() }
-    let spec = TraceSpec { scope: scope.clone(), version: "causal-v1", steps: steps_a(c.want, "") }
+    let spec = TraceSpec { scope: scope.clone(), version: "causal-v1", steps: expected_a(c.want) }
     let b = Binding { run: "offline-A", attempt: c.id.clone(), arm: "candidate", instance: "$root-${c.id}" }
     let samples = Vec.new<Sample>()
-    for record in records {
+    if launch is .Some(record) {
         let register = Register { handle: b.instance.clone(), origin: 100, names: [
             Rename { field: "root", role: "home", raw: "/tmp/$root-home" }, Rename { field: "root", role: "prefix", raw: "/tmp/$root-tools" },
             Rename { field: "pid", role: "process", raw: "101" }, Rename { field: "lease", role: "lease", raw: "l1" },
             Rename { field: "session", role: "session", raw: "s1" }, Rename { field: "session", role: "parent", raw: "s0" }] }
-        let events = steps_a(record, root)
         let receipts = Vec.new<str>()
         for a in scenario.modes[0].assertions {
             let count: u64 = 0
@@ -234,7 +270,7 @@ priv fn evaluate_a(c: CaseA, root: str, records: Vec<RecordA>, state: str, reaso
             receipts.push(std.json.encode(Receipt { scope: scope.clone(), binding: b.clone(), mode: "cli", assertion: a.id.clone(),
                 sequence: "${receipts.len() + 1}", wall_ns: "0", effect: a.effect.clone(), actual, observation: "${b.instance}-${a.id}" }))
         }
-        let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "cli", handle: b.instance.clone(), events })
+        let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "cli", handle: b.instance.clone(), events: events.clone() })
         samples.push(Sample { register, raw, receipts, run: ModeRun { scope: scope.clone(), binding: b.clone(), mode: "cli",
             command: "bloodorbi ${std.json.encode(record.argv)}", status: "exit", code: record.code.clone(),
             elapsed_ns: record.elapsed.clone(), trace: true, cleanup: record.cleanup.clone(), incidental: [] } })
@@ -249,7 +285,7 @@ priv fn evaluate_a(c: CaseA, root: str, records: Vec<RecordA>, state: str, reaso
 }
 
 priv fn replay_a(c: CaseA, root: str, r: RecordA) -> Judgment fails { Invalid } {
-    evaluate_a(c, root, [r.clone()], "finished", "synthetic observation")?
+    evaluate_a(c, root, .Some(r.clone()), "finished", "synthetic observation", steps_a(r, root))?
 }
 
 priv struct BuildA { revision: str, bytes: str, cwd: str, census: bool }
@@ -259,19 +295,27 @@ priv fn build_five() -> BuildA {
 
 priv fn supported_a(id: str) -> bool { id == "version" || id == "version-flag" || id == "bare" || id == "bogus" }
 
-priv fn mapping_a(c: CaseA, build: BuildA, launches: Vec<RecordA>) -> Judgment fails { Invalid } {
-    if !build.census { fail problem("missing launch witness") }
-    let refusal = if build.bytes.is_empty() { "missing executable" }
+priv struct MappedA { id: str, build: BuildA, launches: Vec<RecordA>, judgment: Judgment }
+
+priv fn refusal_a(build: BuildA) -> str {
+    if build.bytes.is_empty() { "missing executable" }
         else if build.revision != "4e6dea333b39bea7654d7b335fc2a646565405dd" { "wrong revision" }
         else if sha(build.bytes) != "2df3e3ccaad82f07da85af73f9fd7425a01d00478b692c090456d8646bc614e9" { "wrong executable" }
         else if build.cwd != "cedar" { "wrong working directory" } else { "" }
-    if !refusal.is_empty() || !supported_a(c.id) {
+}
+
+priv fn mapping_a(c: CaseA, build: BuildA, launches: Vec<RecordA>) -> MappedA fails { Invalid } {
+    if !build.census { fail problem("missing launch witness") }
+    let refusal = refusal_a(build)
+    let judgment = if !refusal.is_empty() || !supported_a(c.id) {
         if !launches.is_empty() { fail problem("unexpected launch") }
-        if !refusal.is_empty() { return evaluate_a(c, build.cwd, [], "refused", refusal)? }
-        return evaluate_a(c, build.cwd, [], "not-run", "#5 inventory: no mapping for ${c.id}")?
+        if !refusal.is_empty() { evaluate_a(c, build.cwd, .None, "refused", refusal, [])? }
+        else { evaluate_a(c, build.cwd, .None, "not-run", "#5 inventory: no mapping for ${c.id}", [])? }
+    } else {
+        if launches.len() != 1 { fail problem("launch count") }
+        replay_a(c, build.cwd, launches[0])?
     }
-    if launches.len() != 1 { fail problem("launch count") }
-    replay_a(c, build.cwd, launches[0])?
+    MappedA { id: c.id.clone(), build: build.clone(), launches: launches.clone(), judgment }
 }
 
 priv fn checked_a(j: Judgment) -> str fails { Invalid } {
@@ -294,11 +338,14 @@ priv fn checked_a(j: Judgment) -> str fails { Invalid } {
     ""
 }
 
-priv fn audit_a(ids: Vec<str>, reports: Vec<Judgment>) -> str fails { Invalid } {
+priv fn audit_a(ids: Vec<str>, reports: Vec<MappedA>) -> str fails { Invalid } {
     if reports.len() != ids.len() { return "count" }
     for i in 0..ids.len() {
         let id = ids[i].clone()
-        let j = reports[i].clone()
+        let cell = reports[i].clone()
+        if cell.id != id { return "identity $id" }
+        if !cell.build.census || !refusal_a(cell.build).is_empty() { return "witness $id" }
+        let j = cell.judgment.clone()
         let r = j.report.clone()
         let c = case_a(id)?
         let scenario = scenario_a(c)
@@ -308,6 +355,8 @@ priv fn audit_a(ids: Vec<str>, reports: Vec<Judgment>) -> str fails { Invalid } 
         let binding = Binding { run: "offline-A", attempt: id.clone(), arm: "candidate", instance: "cedar-$id" }
         if std.json.encode(r.ledger.scenario) != std.json.encode(scenario) || std.json.encode(r.ledger.profile) != PROFILE ||
             r.ledger.binding != binding || r.ledger.scope != scope { return "identity $id" }
+        let launches: Vec<RecordA> = if supported_a(id) { [c.want.clone()] } else { [] }
+        if cell.launches != launches { return "launches $id" }
         if !supported_a(id) {
             if r.result != "NOT RUN" || r.evidence != "INCONCLUSIVE" || r.completion.state != "not-run" ||
                 r.completion.reason != "#5 inventory: no mapping for $id" || !r.completion.modes.is_empty() ||
@@ -322,7 +371,7 @@ priv fn audit_a(ids: Vec<str>, reports: Vec<Judgment>) -> str fails { Invalid } 
         if m.binding != r.ledger.binding || m.scope != r.ledger.scope || m.mode != "cli" || !m.trace || m.cleanup != "clean" ||
             m.status != "exit" || m.code != c.want.code || m.command != "bloodorbi ${std.json.encode(c.want.argv)}" ||
             m.elapsed_ns != c.want.elapsed || !m.incidental.is_empty() || j.modes[0].mode != "cli" ||
-            !j.modes[0].changed.is_empty() || !j.modes[0].invalid.is_empty() || j.modes[0].normalized != steps_a(c.want, "") { return "execution $id" }
+            !j.modes[0].changed.is_empty() || !j.modes[0].invalid.is_empty() || j.modes[0].normalized != expected_a(c.want) { return "execution $id" }
         if id == "bogus" {
             if r.result != "FAIL" || r.causes != ["cli: nonzero exit"] { return "classification $id" }
         } else if r.result != "PASS" || !r.causes.is_empty() { return "classification $id" }
@@ -360,21 +409,33 @@ test "A-pack: #30 release evidence is not a dispatch or an interchangeable build
 
 test "A-pack: map all #5 cells, refuse unknown identity and incomplete launch census" {
     let ids = Vec.new<str>()
-    let reports = Vec.new<Judgment>()
-    let studies = Set.new<str>()
-    for c in cases_a() {
-        assert !ids.contains(c.id) && studies.insert(c.study.clone())
+    let reports = Vec.new<MappedA>()
+    // Published v1 bindings, not a uniqueness check on the generator itself.
+    for row in ["4601 A2 version", "4602 A2 version-flag", "4603 A3 bare", "4604 A3 bogus",
+        "4605 A2 doctor", "4606 A3 plan", "4607 A3 dry-run", "4608 A3 denied", "4609 A3 authorized",
+        "4610 A1 install", "4611 A1 reinstall", "4612 A1 compatible", "4613 A1 schedule-denied",
+        "4614 A1 schedule-grant", "4615 A4 compiler", "4616 A2 missing-dependency", "4617 A4 unsupported-compiler",
+        "4618 A4 changed-binary", "4619 A4 missing-linker", "4620 A1 invalid-config", "4621 A1 unsafe-path",
+        "4622 A1 conflicting-install", "4623 A4 incompatible-upgrade", "4624 A2 unsupported-host",
+        "4625 A2 explain", "4626 A2 status", "4627 A2 config", "4628 A2 --help"] {
+        let fields = row.split(" ")
+        let c = case_a(fields[2])?
+        assert c.study == fields[0] && c.cap == fields[1] && !ids.contains(c.id)
         ids.push(c.id.clone())
         let records = Vec.new<RecordA>()
         if c.id == "bare" || c.id == "bogus" || c.cap == "A2" && c.id.starts_with("version") { records.push(transcript(c.id)?) }
-        reports.push(mapping_a(c, build_five(), records)?)
+        let cell = mapping_a(c, build_five(), records)?
+        let ledger = cell.judgment.report.ledger.clone()
+        assert ledger.scope.study_id == fields[0] && ledger.scenario.study_id == fields[0]
+        assert ledger.scenario.capability == fields[1] && ledger.scope.case_id == fields[2]
+        reports.push(cell)
     }
-    assert ids.len() == 28 && audit_a(ids, reports)? == ""
+    assert cases_a().len() == 28 && ids.len() == 28 && audit_a(ids, reports)? == ""
     let c = case_a("version")?
     let build = build_five()
     for b in [BuildA { revision: "stale", ..build.clone() }, BuildA { bytes: "", ..build.clone() },
         BuildA { bytes: "changed", ..build.clone() }, BuildA { cwd: "elsewhere", ..build.clone() }] {
-        let j = mapping_a(c, b, [])?
+        let j = mapping_a(c, b, [])?.judgment
         assert j.report.result == "BLOCKED" && j.report.completion.modes.is_empty()
         assert (try mapping_a(c, b, [transcript("version")?])) is .Err(_)
     }
@@ -385,12 +446,12 @@ test "A-pack: map all #5 cells, refuse unknown identity and incomplete launch ce
     assert (try mapping_a(c, build, [])) is .Err(_)
     let forged = mapping_a(c, build, [transcript("version")?])?
     let expired = forged.clone()
-    expired.report.completion.modes[0].elapsed_ns = "21"
+    expired.judgment.report.completion.modes[0].elapsed_ns = "21"
     assert audit_a(["version"], [expired])? == "execution version"
     let truncated = forged.clone()
-    truncated.report.ledger.originals[1].truncated = true
+    truncated.judgment.report.ledger.originals[1].truncated = true
     assert audit_a(["version"], [truncated])? == "version/receipt stdout"
-    forged.report.ledger.observations[1].assertion = "stderr"
+    forged.judgment.report.ledger.observations[1].assertion = "stderr"
     assert audit_a(["version"], [forged])? == "version/coverage"
 }
 
@@ -407,12 +468,23 @@ test "A-pack: setup is local and repeatable; grants are explicit and action spec
         } else { assert j.report.result == "PASS" }
         let extra = actual.clone()
         extra.effects.push(if id == "denied" { "dispatch" } else { "schedule" })
-        assert replay_a(c, "elm", extra)?.report.result == "FAIL"
+        let violated = replay_a(c, "elm", extra)?
+        assert violated.report.result == "FAIL"
+        if id == "denied" || id == "schedule-denied" {
+            let effect = if id == "denied" { "dispatch" } else { "schedule" }
+            assert violated.report.causes.contains("cli: nonzero exit")
+            assert violated.report.causes.contains("cli/$effect: seen") && violated.modes[0].first.contains(effect)
+        }
     }
     let unauthorized = transcript("authorized")?
     unauthorized.grant = "init"
     assert replay_a(case_a("authorized")?, "elm", unauthorized)?.modes[0].first == ["inspect"]
     let pin = transcript("compiler")?
+    let early = chain_a(pin, "cedar", ["launch", "write", "preflight", "stdout", "stderr", "exit", "state"],
+        [std.json.encode(pin.argv), pin.grant.clone(), pin.proof.clone(), pin.out.clone(), pin.err.clone(), pin.code.clone(), pin.after.clone()])
+    let reordered = evaluate_a(case_a("compiler")?, "cedar", .Some(pin.clone()), "finished", "synthetic observation", early)?
+    assert reordered.report.result == "FAIL" && reordered.modes[0].first == ["preflight"]
+    assert reordered.modes[0].changed.contains("write")
     pin.proof = pin.proof.replace("988ce521", "888ce521")
     assert replay_a(case_a("compiler")?, "cedar", pin)?.modes[0].first == ["preflight"]
 }
