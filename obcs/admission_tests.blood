@@ -4,6 +4,9 @@ test "E-pack: one slot, eight committed bypasses, not polls or eventual service"
     let arrivals = "1 2 3 4 5 6 7 8 9"
     let good = choices_e("A17", arrivals, 9)
     let late = choices_e("A17", arrivals, 10)
+    // The exact witness below is not a minimum wait. Earlier service on
+    // this same arrival stream must also satisfy the independent bound.
+    assert excess_e(choices_e("A17", arrivals, 8), "A17") == ""
     assert excess_e(good, "A17") == ""
     assert excess_e(late, "A17") == "commit9"
     assert late[late.len() - 1] == "release10=A17"
@@ -33,11 +36,11 @@ priv fn steps_e(rows: Vec<str>, h: str) -> Vec<Step> {
         path: if raw { "/tmp/$h/admission" } else { "root/admission" }, ns: if raw { 101 } else { 1 } }
     let steps: Vec<Step> = [Step { id: "begin", parents: [], fact: start.clone() }]
     for i in 0..rows.len() {
-        let fields = rows[i].split("=")
-        let name = fields[0].clone()
+        let name = rows[i].split("=")[0].clone()
+        let payload = rows[i][name.len() + 1..rows[i].len()].clone()
         let id = if position(steps, name) == steps.len() { name.clone() } else { "repeat-$i" }
         steps.push(Step { id, parents: [steps[i].id.clone()], fact: Effect { operation: name,
-            payload: fields[1].clone(), ns: start.ns + i + 1, ..start.clone() } })
+            payload, ns: start.ns + i + 1, ..start.clone() } })
     }
     steps
 }
@@ -153,6 +156,8 @@ test "E-pack: recovery across projects, all five fresh partitions and exact reru
         "pick1=B9", "pick2=A8", "pick3=A5", "pick4=A4", "pick5=A3", "pick6=A2", "pick7=A1"])
     let rows = scan_e(queue)
     assert valid_e(v, rows)?
+    rows[3] = "pick1=B9=A7"
+    assert mismatch_e(v, rows)? == "pick1"
     rows[3] = "pick1=A7"
     assert mismatch_e(v, rows)? == "pick1"
     rows[1] = "preview=B9,A8,A5,A4,A2,A1"
@@ -165,10 +170,12 @@ test "E-pack: recovery across projects, all five fresh partitions and exact reru
 test "E-pack: rotate IDs, creation and tied input order without imposing a numeric tie break" {
     for seed in ["5304 A91 A10 07 03 A20 A88", "5305 A10 A91 03 07 A88 A20"] {
         let f = seed.split(" ")
-        let q = "B1:p0:01 A88:plain:${f[3]} ${f[1]}:bug:05 A4:bug:06 ${f[2]}:bug:05 A20:plain:${f[4]}"
-        let all = "${f[1]},${f[2]},A4,${f[5]},${f[6]},B1"
+        // The tied bugs straddle single- and double-digit input ordinals.
+        let q = "B1:p0:01 A88:plain:${f[3]} ${f[1]}:bug:05 A4:bug:06 A20:plain:${f[4]} B2:plain:02 B3:plain:03 B4:plain:04 B5:plain:05 B6:plain:06 ${f[2]}:bug:05"
+        let all = "${f[1]},${f[2]},A4,${f[5]},${f[6]},B1,B2,B3,B4,B5,B6"
         let v = freeze_e("tie-${f[0]}", f[0], "E1", "projects A then B; $q", ["excluded=-", "preview=$all", "repeat=$all",
-            "pick1=${f[1]}", "pick2=${f[2]}", "pick3=A4", "pick4=${f[5]}", "pick5=${f[6]}", "pick6=B1"])
+            "pick1=${f[1]}", "pick2=${f[2]}", "pick3=A4", "pick4=${f[5]}", "pick5=${f[6]}", "pick6=B1",
+            "pick7=B2", "pick8=B3", "pick9=B4", "pick10=B5", "pick11=B6"])
         assert valid_e(v, scan_e(q))?
     }
 }
@@ -199,7 +206,7 @@ test "E-pack: last-slot CI hold through second 900 is not empty discovery" {
 // global; fresh tiers are per project. Keep the input ordinal on equal dates.
 priv fn ranked_e(queue: str) -> Vec<str> {
     let items = queue.split(" ")
-    let keys = Vec.new<str>()
+    let keys = Vec.new<(str, u64)>()
     for i in 0..items.len() {
         let f = items[i].split(":")
         let project = f[0][0..1]
@@ -208,11 +215,11 @@ priv fn ranked_e(queue: str) -> Vec<str> {
             "plain" => "2${project}2", "release" => "2${project}3", "external" => "2${project}4",
             _ => continue
         }
-        keys.push("$rank:${f[2]}:$i:${f[0]}")
+        keys.push(("$rank:${f[2]}", i))
     }
-    keys.sort()
+    keys.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { std.text.cmp(a.0, b.0) } }
     let ids = Vec.new<str>()
-    for key in keys { ids.push(key.split(":")[3].clone()) }
+    for key in keys { ids.push(items[key.1].split(":")[0].clone()) }
     ids
 }
 
@@ -399,25 +406,29 @@ test "E-pack: ADM-01 only an exact surviving reviewed implementation releases th
 }
 
 test "E-pack: ADM-04 duplicate fan-out, dropped wake, reconciliation and one start per child" {
-    let v = freeze_e("ADM-04", "5328", "E2", "P@H accepted at 0; unlock X,Y,Z; U not approved; wake X,Y twice, lose Z wake; reconcile by 120s; high mark 2",
-        ["accepted=0:X,Y,Z/X,Y,Z,U/-/-/-", "wake=1:X,Y,Z/X,Y,Z,U/X,Y/-/-", "again=2:X,Y,Z/X,Y,Z,U/X,Y/-/-",
-        "lost=3:X,Y,Z/X,Y,Z,U/X,Y/-/-", "reconcile=120:X,Y,Z/X,Y,Z,U/X,Y,Z/-/-", "claim1=121:X,Y,Z/X,Y,Z,U/Y,Z/X/-",
-        "start1=122:X,Y,Z/X,Y,Z,U/Y,Z/X/X", "full1=123:X,Y,Z/X,Y,Z,U/Y,Z/X/X", "finish1=124:X",
-        "claim2=125:X,Y,Z/X,Y,Z,U/Z/Y/-", "start2=126:X,Y,Z/X,Y,Z,U/Z/Y/Y", "full2=127:X,Y,Z/X,Y,Z,U/Z/Y/Y", "finish2=128:Y",
-        "claim3=129:X,Y,Z/X,Y,Z,U/-/Z/-", "start3=130:X,Y,Z/X,Y,Z,U/-/Z/Z", "full3=131:X,Y,Z/X,Y,Z,U/-/Z/Z", "finish3=132:Z",
-        "idle=133:X,Y,Z/X,Y,Z,U/-/-/-"])
-    let board = BoardE { authorized: ["X", "Y", "Z"], clear: ["X", "Y", "Z", "U"] }
-    let rows: Vec<str> = [cut_e(board, "accepted", 0)]
+    let v = freeze_e("ADM-04", "5328", "E2", "P@H accepted at 1; unlock X,Y,Z; U not approved; wake X,Y twice, lose Z wake; poll 60s, reconcile by 120s; high mark 2",
+        ["before=0:X,Y,Z/U/-/-/-", "accepted=1:X,Y,Z/U,X,Y,Z/-/-/-", "wake=2:X,Y,Z/U,X,Y,Z/X,Y/-/-", "again=3:X,Y,Z/U,X,Y,Z/X,Y/-/-",
+        "lost=4:X,Y,Z/U,X,Y,Z/X,Y/-/-", "reconcile=60:X,Y,Z/U,X,Y,Z/X,Y,Z/-/-", "claim1=61:X,Y,Z/U,X,Y,Z/Y,Z/X/-",
+        "start1=62:X,Y,Z/U,X,Y,Z/Y,Z/X/X", "full1=63:X,Y,Z/U,X,Y,Z/Y,Z/X/X", "finish1=64:X",
+        "claim2=65:X,Y,Z/U,X,Y,Z/Z/Y/-", "start2=66:X,Y,Z/U,X,Y,Z/Z/Y/Y", "full2=67:X,Y,Z/U,X,Y,Z/Z/Y/Y", "finish2=68:Y",
+        "claim3=69:X,Y,Z/U,X,Y,Z/-/Z/-", "start3=70:X,Y,Z/U,X,Y,Z/-/Z/Z", "full3=71:X,Y,Z/U,X,Y,Z/-/Z/Z", "finish3=72:Z",
+        "idle=73:X,Y,Z/U,X,Y,Z/-/-/-"])
+    let board = BoardE { authorized: ["X", "Y", "Z"], clear: ["U"] }
+    let rows: Vec<str> = [cut_e(board, "before", 0)]
+    if delivered_e("accepted P H yes yes yes live".split(" ")) {
+        for child in ["X", "Y", "Z"] { board.clear.push(child.clone()) }
+    }
+    rows.push(cut_e(board, "accepted", 1))
     wake_e(mut board, ["X", "Y"])
-    rows.push(cut_e(board, "wake", 1))
+    rows.push(cut_e(board, "wake", 2))
     wake_e(mut board, ["X", "Y"])
-    rows.push(cut_e(board, "again", 2))
-    rows.push(cut_e(board, "lost", 3))
+    rows.push(cut_e(board, "again", 3))
+    rows.push(cut_e(board, "lost", 4))
     let all = board.clear.clone()
     wake_e(mut board, all)
-    rows.push(cut_e(board, "reconcile", 120))
+    rows.push(cut_e(board, "reconcile", 60))
     for i in 1..=3 {
-        let t = 117 + 4 * i
+        let t = 57 + 4 * i
         claim_e(mut board)
         rows.push(cut_e(board, "claim$i", t))
         board.running = board.owner.clone()
@@ -431,13 +442,15 @@ test "E-pack: ADM-04 duplicate fan-out, dropped wake, reconciliation and one sta
         board.running = "-"
     }
     wake_e(mut board, all)
-    rows.push(cut_e(board, "idle", 133))
+    rows.push(cut_e(board, "idle", 73))
     assert valid_e(v, rows)?
-    rows.push("extra-start=134:Z")
+    rows.push("extra-start=74:Z")
     assert mismatch_e(v, rows)? == "extra-start"
-    rows[4] = "reconcile=120:X,Y,Z/X,Y,Z,U/X,Y,Z,U/-/-"
+    rows[6] = "claim1=61:X,Y,Z/U,X,Y,Z/X,Y,Z/U/-"
+    assert mismatch_e(v, rows)? == "claim1"
+    rows[5] = "reconcile=60:X,Y,Z/U,X,Y,Z/U,X,Y,Z/-/-"
     assert mismatch_e(v, rows)? == "reconcile"
-    rows[1] = "wake=1:X,Y,Z/X,Y,Z,U/-/-/-"
+    rows[2] = "wake=2:X,Y,Z/U,X,Y,Z/-/-/-"
     assert mismatch_e(v, rows)? == "wake"
 }
 

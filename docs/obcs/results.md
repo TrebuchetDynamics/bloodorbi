@@ -826,7 +826,7 @@ Virtual seconds in payloads are authoritative transition times, not runtime.
 
 | Study / case | Independent expectation |
 | --- | --- |
-| 5303–5305 E1 PRESERVED · `precedence`, `tie-5304`, `tie-5305` | Exclude blocked p0 and live owner, repeat the exact eligible list. PR, restart, then fresh p0, bug, ordinary, release fallback, marked external. Rotate IDs, creation and tied read order across A and B. |
+| 5303–5305 E1 PRESERVED · `precedence`, `tie-5304`, `tie-5305` | Exclude blocked p0 and live owner, repeat the exact eligible list. PR, restart, then fresh p0, bug, ordinary, release fallback, marked external. Rotate IDs, creation and tied read order across A and B, including tied issues at input indices 2 and 10. |
 | 5306–5315 E1 · `ci-<study>`, `resume-restart`, `resume-repair`, `resume-review` | Keep all five eligible. Protect the last free slot at 899 and 900 s, not 901. Independently vary second free slot, stale head, failed check and absent review. Preserve separately eligible recovery. |
 | 5301–5302 E2 EXTENDED · `bypass`, `early` | One slot, ten deliveries. After seven younger commits, preview twice and restart without charging or erasing age. Eight then A17 satisfies [#131](https://github.com/TrebuchetDynamics/bloodorbi/issues/131); nine then A17 fails first at `probe/commit9`. Earlier service also fits. Count fresh commits, not polls, priority rank or idle time. |
 | 5316 E2 · `drain` | Three slots, five timers, locks 1:A and 3:B. Reject another B. At cap one, clean A then B; only then reserve and run C. |
@@ -844,7 +844,7 @@ unknown. One slot, high mark two, 60 s poll, 15 s reaction, reconcile by
 | --- | --- |
 | 5326 `ODO-0002` | Ten clear is not ten grants. Four empty scans; grant at 250, label at 260, reserve at 300, run at 301. |
 | 5327 `ADM-01` | Closure, duplicate, obsolete head or revert cannot release C. Exact implemented, reviewed, merged, surviving P@H at 241 → eligible at 300. |
-| 5328 `ADM-04` | Duplicate X,Y wake, lose Z wake; recover Z at 120. Queue three once, not U. Recheck while full; one start per child. |
+| 5328 `ADM-04` | One result at 1 s clears X,Y,Z. Duplicate X,Y wake, lose Z wake; recover Z at the 60 s poll. Queue three once, never admit U. Recheck while full; one start per child by 70 s. |
 | 5329–5330 `ADM-06`, `ADM-06-pause` | Superseded delay costs zero through 75, 15 s at 90. Reevaluate now; indefinite pause stays held. |
 | 5331 `ADM-07` | A needs open P and B needs unreviewed Q. Legitimate idle, no override. |
 | 5332 `ADM-11` | P failure holds C,D; shared outage holds X,Y. B runs. Restore X,Y only. |
