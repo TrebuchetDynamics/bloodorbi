@@ -767,3 +767,101 @@ native run checks only this oracle. Keep #38/#40/#169 and #121 on hold.
 Join run/attempt `db4d5e1d`, base `ef14bdf1102291791fa510b48a34cd3e0509f344`
 to the marked Runner PR, exact tested head, independent checks and review,
 confirmed merge and reversal check before admitting dependent work.
+
+## Admission order and fairness
+
+[#53](https://github.com/TrebuchetDynamics/bloodorbi/issues/53) · Generation Zero ·
+existing ORBI only. After [bootstrap](../verification.md#clean-run), exercise the
+[16 native controls](../../obcs/admission_tests.blood) and isolated suite:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'E-pack:')
+timeout 300 sh scripts/verify-obcs
+```
+
+**A pass tests the observer, not a scheduler.** Every row below is a proposed
+critical v1 `probe`, revision 1, fixture `e-<case>-v1`. For each: actual
+reference **NOT RUN** (no controlled replay), actual candidate **NOT RUN**
+(no scheduler adapter). Both are inconclusive. Only an isolated synthetic
+trial slot receives samples. No live workers, accounts, timers or locks.
+The [decision register](README.md#decision-register-v1) still requires
+separate independent approval. No change to A2 diagnostics, D1 open edges,
+L5 visibility, an existing oracle or the inventory. **E4 DEFERRED**: fleet
+weighting, GPU fairness and higher shared concurrency remain coverage gaps.
+
+### Source and delivery evidence, not expected traces
+
+ORBI `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`, inspected only:
+
+- [Recovery then fresh work](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/claim.py#L493-L541)
+  scans projects for resumable PRs, then interrupted issues. Within a project
+  the [five partitions](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/claim.py#L261-L315)
+  use [oldest-first input](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/open_issue_read.py#L267-L289).
+  Equal creation times retain the supplied order in these fixtures; no
+  numeric tie breaker is attributed to the service.
+- [Review wait](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/review_wait.py#L198-L236)
+  checks local head and age. The [last-slot exception](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/review_wait.py#L288-L322)
+  concerns fresh work only. `review_waiting_delivery` then `no_ready_issue`
+  does not mean zero demand. The tick itself already holds a lock. The
+  900-second boundary is **not** a successor timing decision.
+- The [five-instance declaration limit](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/scheduler_units.py#L19-L23)
+  is not observed service. [Live locks](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pilot_slots.py#L142-L178)
+  above a reduced ceiling still count. No shared-host fairness follows.
+- [ODO-0002](../research/observatory.md#odo-0002-who-could-release-work)
+  reports one healthy slot, 332 open issues, four empty polls and later
+  selection → claim → implementation start (#17, `db800bc5`, PR #354).
+  The label preceded the expanded mandate reaching the planner. Publication
+  is not a launch clock. Neither preventable delay nor selector fault can be
+  inferred. The grants, times and causal interventions below are synthetic.
+
+### Frozen synthetic experiments
+
+`freeze_e` binds the initial workload and digest of literal ordered effects
+before comparison. Each key occurs once after `begin`; the effect chain
+retains identity, payload, order and duplicates. Forbid `infer-grant`,
+`extra-start` and `consume-cleanup`. Only registered process, session, root,
+lease and clock-origin substitutions vary. Finish within 64 observer ticks
+(1 ns each); discard each private clock, queue and ledger after the census.
+Virtual seconds in payloads are authoritative transition times, not runtime.
+
+| Study / case | Independent expectation |
+| --- | --- |
+| 5303–5305 E1 PRESERVED · `precedence`, `tie-5304`, `tie-5305` | Exclude blocked p0 and live owner, repeat the exact eligible list. PR, restart, then fresh p0, bug, ordinary, release fallback, marked external. Rotate IDs, creation and tied read order across A and B. |
+| 5306–5315 E1 · `ci-<study>`, `resume-restart`, `resume-repair`, `resume-review` | Keep all five eligible. Protect the last free slot at 899 and 900 s, not 901. Independently vary second free slot, stale head, failed check and absent review. Preserve separately eligible recovery. |
+| 5301–5302 E2 EXTENDED · `bypass`, `early` | One slot, ten deliveries. After seven younger commits, preview twice and restart without charging or erasing age. Eight then A17 satisfies [#131](https://github.com/TrebuchetDynamics/bloodorbi/issues/131); nine then A17 fails first at `probe/commit9`. Earlier service also fits. Count fresh commits, not polls, priority rank or idle time. |
+| 5316 E2 · `drain` | Three slots, five timers, locks 1:A and 3:B. Reject another B. At cap one, clean A then B; only then reserve and run C. |
+| 5317–5322, 5336 E2 · `phase-<reason>`, `contention` | Dependency, worker, scope, cleanup reserve or exclusive conflict holds A only. When ready, reserve the whole vector. Two free slots do not permit simultaneous use of one exclusive unit. |
+| 5323 E2 · `suspended` | Across four choices and two suspensions retain A7's original age. Serve urgent B1 and B2, restore project A capacity, then A7 before younger A8. |
+| 5324–5325 E2 · `development`, `missing-grant` | One worker, prior cleanup owed. Do not impose qualification on authorized offline development. A real qualification request without a grant stays idle. |
+
+For continuous admission (E2 EXTENDED), read each board cut as
+`seconds:authorized/prerequisites-clear/visible/reserved/running`. The sets
+are distinct; a reservation persists during service. `-` means empty, not
+unknown. One slot, high mark two, 60 s poll, 15 s reaction, reconcile by
+120 s. The virtual clock has no uncertainty.
+
+| Study / case | Required result |
+| --- | --- |
+| 5326 `ODO-0002` | Ten clear is not ten grants. Four empty scans; grant at 250, label at 260, reserve at 300, run at 301. |
+| 5327 `ADM-01` | Closure, duplicate, obsolete head or revert cannot release C. Exact implemented, reviewed, merged, surviving P@H at 241 → eligible at 300. |
+| 5328 `ADM-04` | Duplicate X,Y wake, lose Z wake; recover Z at 120. Queue three once, not U. Recheck while full; one start per child. |
+| 5329–5330 `ADM-06`, `ADM-06-pause` | Superseded delay costs zero through 75, 15 s at 90. Reevaluate now; indefinite pause stays held. |
+| 5331 `ADM-07` | A needs open P and B needs unreviewed Q. Legitimate idle, no override. |
+| 5332 `ADM-11` | P failure holds C,D; shared outage holds X,Y. B runs. Restore X,Y only. |
+| 5333–5335 `ADM-18`, `ADM-18-unknown`, `ADM-18-empty` | Completed, human and protected work or depth zero: exhausted, no invented work. Unknown eligibility forbids a clean exhaustion verdict. |
+
+**Read the first causal mismatch**, not just eventual success. In the #355
+controls the expected and evaluated `probe` IDs must match exactly:
+
+| Injected fault | Expected = evaluated | First difference |
+| --- | --- | --- |
+| Misclassify D as qualification | `eligibility cleanup reserve running release infer-grant extra-start consume-cleanup` | `eligibility`; `probe/reserve: absent` |
+| Invent Q's grant and start Q | `eligibility cleanup idle infer-grant extra-start consume-cleanup` | `infer-grant`; `probe/extra-start: seen` |
+
+Restore classification or obtain a real grant, never bypass cleanup. An
+ignored wake fails at `wake`; a hidden peer at `preview`. On `unchecked
+probe/consume-cleanup` or unconfirmed cleanup, restore the observer, discard
+the incomplete capture and rerun. Join #53 run/attempt `15ac81fe`, base
+`799c1ef56bb052d0208427ea402a6c2258ef8090`, to the marked Runner PR, exact
+tested head, independent checks, review and unreverted merge. Hold dependent
+work pending those receipts and applicable #38/#40/#169 evidence.
