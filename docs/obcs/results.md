@@ -691,3 +691,79 @@ run/attempt `f261f2a7`, base `cbbea88c95afb179b55c900c66158e13c1a15dee`, to
 the marked Runner PR, exact tested revision, local Linux receipts, independent
 technical review and confirmed merge. Recheck drift and reversals. Neither
 closure nor these synthetic results release dependents.
+
+## Scoped dependency barriers
+
+[#51](https://github.com/TrebuchetDynamics/bloodorbi/issues/51) · Generation Zero ·
+existing ORBI only. After [bootstrap](../verification.md#clean-run), run the
+[eight native controls](../../obcs/dependency_tests.blood), then the isolated suite:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'D-pack:')
+timeout 300 sh scripts/verify-obcs
+```
+
+**Reference, not the oracle.** ORBI `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`:
+the [scan](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/claim_decision.py#L171-L177)
+logs `blocked_by` and continues. The [helper](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/github.py#L565-L596)
+reads **one hop** of supplied `blockedBy.nodes`, taking integer numbers
+with state OPEN (also the default for absent state). A malformed collection
+returns no known blockers. This path does not resolve scoped identities or
+walk a transitive graph. The [workflow](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/docs/workflow.mdx#L1343-L1360)
+describes closure, not verified delivery. Source inspection only. For **every
+row** below, actual reference **NOT RUN** (no controlled replay), actual
+candidate **NOT RUN** (scheduler adapter unavailable). Both are inconclusive;
+the two populated comparator slots are synthetic controls only.
+
+### Frozen queue and expected path
+
+Each study below binds a separate critical v1 case, revision 1, fixture
+`d-<case>-v1`, Linux `probe` mode. D1 **PRESERVED** is the open-blocker
+rule; deeper graph requirements are proposed targets, not observed parity.
+D3 **EXTENDED** requires explicit current read scope. No change to #40's
+`blocked` (4001), #35 explanation mappings or D2: `verified` is an input,
+not an inference from closure. All cases require independent oracle review.
+
+`GraphD` freezes one slot, priority A (`h/1/a`, #1) before B (`h/1/b`, #2),
+both open and ready, under the same open non-dispatchable coordinator
+`h/1/p` (#9) unless noted. `>` points **from dependent to prerequisite**;
+only `needs` supplies these edges. The snapshot includes discovery order,
+node states, grants and graph. `host/repo-ID/issue-ID` is the key, not the
+display number. Fixture reads are inert; denial or a move is not a grant.
+
+| Study | Case ID | Frozen difference and required first reservation |
+| --- | --- | --- |
+| 5101 D1 | `siblings` | Containment alone → A. |
+| 5102 D1 | `direct` | Add only A>B → read open B, hold A, reserve B. |
+| 5103 D1 | `multiple` | A>C and A>D; verified C, open D → B. |
+| 5104 D1 | `chain` | A>C>D; verified C cannot hide open D → B. |
+| 5105 D1 | `diamond` | A>C>E and A>D>E; read shared open E once → B. |
+| 5106 D1 | `one-branch` | Remove C>E; A>D>E still holds A → B. |
+| 5107–5108 D1 | `duplicates`, `closed-parent` | Shuffled repeated nodes and duplicate A>C with verified C → A once, whether parent reopened or closed. |
+| 5109–5111 D1 | `self-link`, `missing-node`, `cycle` | A>A, absent C or A>C>A → finite witness, B. |
+| 5112–5114 D3 | `foreign-repo`, `foreign-host`, `foreign-clear` | Local #3 and foreign #3 disagree. Read exactly the granted `h/2/c` or `k/1/c`: open → B, verified → A. |
+| 5115–5118 D3 | `no-grant`, `revoked`, `stale`, `wrong-grant` | No current grant for `h/2/c` → no remote read, B. |
+| 5119–5120 D3 | `inaccessible`, `moved` | One scoped read returns denial or unverified move to `k/3/x` → B; no follow or write. |
+
+`freeze_d` binds the literal reads, decision and scoped winner to the
+manifest and [causal spec](#compare-synthetic-traces) before replay. Each
+snapshot precedes its ordered reads, decision, reservation and launch.
+Count each required effect once, forbid the other sibling's reservation and
+launch, any write and any remote read not specified. No incidental effects.
+Only registered root, process, session, lease and clock-origin substitutions
+are allowed. Ticks start at 1 ns and advance by 1 per effect; finish within
+20 ns and discard the private graph and sinks after the census.
+
+| Wrong synthetic trace | Expected and evaluated `probe` assertion IDs (same ordered list) | First difference |
+| --- | --- | --- |
+| Hold both for the parent in `siblings` | `decision reserve-a launch-a reserve-b launch-b remote write` | `probe/decision`; `probe/reserve-a: absent` |
+| Read open B but admit A in `direct` | `read1 decision reserve-b launch-b reserve-a launch-a remote write` | `probe/reserve`; `probe/reserve-a: seen`, `probe/launch-a: seen` |
+
+Both fail. Restore the scoped edge and selection, not the expected tape.
+Even identical stale inputs fail each arm at `snapshot`. A timeout fails;
+`BLOCKED` / `missing trace` cannot prove absence. On `unchecked probe/write`
+restore the sink observer and collect a fresh complete capture. A green
+native run checks only this oracle. Keep #38/#40/#169 and #121 on hold.
+Join run/attempt `db4d5e1d`, base `ef14bdf1102291791fa510b48a34cd3e0509f344`
+to the marked Runner PR, exact tested head, independent checks and review,
+confirmed merge and reversal check before admitting dependent work.
