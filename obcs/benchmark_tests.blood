@@ -229,6 +229,13 @@ test "benchmark: refusal retains duration but never establishes retrieval" {
         let done = decide(c, [as_input(s)])?
         assert done.unique == if w == "W13" { 1 } else { 0 }
         if w == "W17" { assert done.decisions[0].reason == "forbidden-retrieval" }
+        else {
+            let next = timing(s)
+            next.value = next.elapsed_ns.clone()
+            let corrected = decide(c, [as_input(s), as_input(next)])?
+            assert corrected.complete && corrected.unique == 1 && corrected.decisions[0].reason == "superseded"
+            assert corrected.decisions[1].point is .Some(p) && p.value == "31" && p.elapsed_ns == "31"
+        }
         s.outcome = "refused"
         s.state = "withheld"
         s.value = ""
@@ -293,7 +300,7 @@ priv fn bench_replay(row: u64, workload: str, seed: str) -> Replay needs { std.s
     let checks = Vec.new<CheckTrace>()
     let operations = Vec.new<str>()
     for cap in cell.capabilities.split(" ") {
-        operations.push("probe-$cap")
+        operations.push("local-$cap/offline/probe-$cap")
         checks.push(bench_fact(cap, "answer", ["answer-$seed"]))
         checks.push(bench_fact(cap, "hidden", []))
         if cap == "N4" {
@@ -408,9 +415,20 @@ test "benchmark: independent operation failure and resource census defeats false
             _ => bad.observer.value = "1"
         }
         let y = assess(bad)?
-        assert y.gaps.contains(mutation) && !y.valid && y.passed == 35
+        assert y.gaps.contains(mutation) && !y.valid
+        if mutation == "workload" {
+            assert y.passed == 33 && y.evaluated == 33 && y.invalid == 2 && y.gaps.contains("reported-passes")
+            assert y.rows[33].result == "invalid" && y.rows[34].result == "invalid"
+        } else { assert y.passed == 35 }
         if mutation == "failure-count" { assert y.failures == 1 && y.gaps.contains("infrastructure") }
         if mutation == "retained-count" { assert y.retained == 1 && y.gaps.contains("cleanup") }
+    }
+    for replacement in ["local-O1/other/probe-O1", "local-H2/offline/probe-H2"] {
+        let bad = r.clone()
+        bad.observer.operations[5] = replacement.clone()
+        let y = assess(bad)?
+        assert !y.valid && y.gaps.contains("workload") && y.rows[33].result == "invalid"
+        assert y.invalid == if replacement == r.observer.operations[0] { 27 } else { 2 }
     }
     for n in ["-1", "01", "18446744073709551616"] {
         let bad = r.clone()
@@ -450,10 +468,12 @@ test "benchmark: empty inventory, missing required capability, unapproved exclus
     let batch = decide(r.cell, [as_input(r.sample)])?
     assert (try evaluate(batch, 0, r#"{"schema":"obcs-v1","cases":[]}"#, "", "")) is .Err(e) && e.field == "cases"
     assert (try evaluate(batch, 0, r.spec, Vec.filled<u8>(LIMIT + 1, 0), "")) is .Err(e) && e.field == "size"
-    for reason in ["capability", "exclusion"] {
+    for reason in ["capability", "exclusion", "mandatory", "classification"] {
         let changed = r.clone()
         let spec = read_spec(r.spec)?
         if reason == "capability" { let _ = spec.cases.pop()? }
+        else if reason == "mandatory" { for sc in mut spec.cases { sc.escape_velocity = false } }
+        else if reason == "classification" { spec.cases[0].classification = "UNSUPPORTED" }
         else { spec.cases[0].exclusions.push(Exclusion { mode: "live", decision: "self" }) }
         changed.spec = std.json.encode(spec)
         changed.cell.assertion = sha(changed.spec)

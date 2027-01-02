@@ -26,7 +26,9 @@ not the Node corpus, a live controller or approved scenario packs.
    with the same key (campaign, generation, arm, run, physical attempt).
    Only `reason == "eligible"` has a `point`; `unique` counts these, **not**
    `audit.samples`. Keep superseded revisions but use the last uncontested
-   linked revision once. A competing version at one revision disputes the
+   linked revision once. For a retrieval timing correction, update both
+   `elapsed_ns` and the identical `value`; a count or size must not change.
+   A competing version at one revision disputes the
    whole key, even if the raw reader accepted a correction. Do not split a
    history across batches. Resolve against original evidence before use.
 3. For each eligible ordinal call `evaluate(batch, i, manifest, observed,
@@ -38,16 +40,20 @@ not the Node corpus, a live controller or approved scenario packs.
    witness binds the exact sample digest and key, actual arm environment
    and workload hashes, sampling pin, measured unit, value, exposure and
    monotonic duration. Price evidence must match for microdollars. Capture
-   operations in scenario/mode/action order, each comparison's observed
-   effects after its action, infrastructure failures and retained resources
-   from independent sinks. A broken capture cannot prove absence. Only the
+   operations as `case/mode/action` in execution order. A missing or repeated
+   trigger invalidates its purported executions. Record each `once` effect
+   causally after its trigger, and monitor `never` throughout the whole mode,
+   including before the trigger and writes later undone. Record unexpected
+   effects, infrastructure failures and retained resources from independent
+   sinks. A broken capture cannot prove absence. Only the
    subject supplies claimed pass, operation, failure and retained counts.
 4. Inspect `Yield.rows`: `case/mode/assertion` → frozen `after`, `effect`,
    `predicate` → zero-based `trace` in the witness (or missing) → result.
    The enclosing key and record bind fixture, input, logical obligation,
    actual attempt and arm. `once` needs exactly the expected output; `never`
    needs an empty sink. Require all row capabilities, including applicable
-   N4 for W15. Local fixtures allow **no exclusions**. Unknown capabilities,
+   N4 for W15. This local boundary accepts mandatory (`escape_velocity:true`),
+   resolved cases only, with **no exclusions**. Unknown capabilities,
    removed cases, unsupported schema or missing pins are not partial passes.
    Retain gaps, original captures and totals alongside each verdict.
 
@@ -123,11 +129,11 @@ zero failures and zero retained resources in both runs.
 | Wrong, absent or repeated output; hidden write | One evaluated failure; hidden write adds an effect |
 | Memorize `answer-17` | Pass seed 17, fail held-out 93 |
 | Refuse, block, skip, invent a pass, lose capture | Separate refused, blocked, skipped, invalid, `incomplete-trace` |
-| Fabricate operations; actually shorten work and report fewer | `operation-count`; `workload` despite matching total |
+| Fabricate operations; actually shorten work and report fewer | `operation-count`; dropping the last trigger gives `workload` despite matching total, 33 evaluated and two invalid |
 | Hide infrastructure failure or retained lease | `failure-count` + `infrastructure`; `retained-count` + `cleanup` |
 | Claim zero with missing price; substitute measured value | `unknown-price`; `measurement` |
 | Switch attempt, source, comparator, seed, threshold, baseline | `identity`, `environment`/`freeze`, `assertion`, `workload`, `sampling`, `freeze` |
-| Empty manifest, excluded mode, missing capability | `cases`, `exclusion`, `capability`; no smaller denominator |
+| Empty manifest, excluded mode, missing capability, optional or unsupported cases | `cases`, `exclusion`, `capability`, `mandatory`, `classification`; no smaller denominator |
 | Disguise a failed outcome as timing correction | `changed-outcome`, no credit, original failure retained |
 
 ## Replay

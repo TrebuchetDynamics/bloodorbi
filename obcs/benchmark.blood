@@ -60,9 +60,12 @@ priv fn adjudicate(c: Campaign, freeze: str, inputs: [Submission]) -> Cohort fai
             }
             if reason == "accepted" {
                 if latest.lookup(key) is .Some(index) && decisions[index].point is .Some(prior) {
+                    // When the measured value is the interval itself, correcting
+                    // the clock must update both copies of that duration.
+                    let duration = s.unit == "elapsed_ns" && prior.value == prior.elapsed_ns && s.value == s.elapsed_ns
                     if s.outcome != prior.outcome { disputed.insert(key.clone(), "changed-outcome") }
                     else if s.correction.len() == 1 && s.correction[0].reason == "timing" && !disputed.contains(key) &&
-                        (prior.state != s.state || prior.value != s.value || prior.exposure != s.exposure ||
+                        (prior.state != s.state || (!duration && prior.value != s.value) || prior.exposure != s.exposure ||
                         std.json.encode(prior.events) != std.json.encode(s.events) ||
                         std.json.encode(prior.trials) != std.json.encode(s.trials)) {
                         disputed.insert(key.clone(), "changed-evidence")
@@ -135,6 +138,11 @@ priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails
     let caps = required.split(" ")
     let seen = Set.new<str>()
     let actions = Vec.new<str>()
+    let executed = Set.new<str>()
+    let repeated = Set.new<str>()
+    for op in w.operations {
+        if !executed.insert(op.clone()) { let _ = repeated.insert(op.clone()) }
+    }
     let traces = Map.new<str, u64>()
     let conflicts = Set.new<str>()
     for i in 0..w.checks.len() {
@@ -151,16 +159,21 @@ priv fn reconcile(spec: Manifest, required: str, w: Witness, mut y: Yield) fails
     for sc in spec.cases {
         if !caps.contains(sc.capability) { fail problem("capability") }
         let _ = seen.insert(sc.capability.clone())
-        // The local contract supports no exclusions, including unapproved
-        // replacements for missing modes. It does not approve suite packs.
+        // This pre-suite contract accepts required, resolved cases only.
+        // Optional or unsupported work cannot fill a mandatory capability.
+        if !sc.escape_velocity { fail problem("mandatory") }
+        if "DEFERRED UNSUPPORTED UNRESOLVED".split(" ").contains(sc.classification) { fail problem("classification") }
         if !sc.exclusions.is_empty() { fail problem("exclusion") }
         for mode in sc.modes {
-            for action in sc.actions { actions.push(action.clone()) }
+            let scope = "${sc.id}/${mode.id}"
+            for action in sc.actions { actions.push("$scope/$action") }
             for a in mode.assertions {
-                let id = "${sc.id}/${mode.id}/${a.id}"
+                let id = "$scope/${a.id}"
+                let trigger = "$scope/${a.after}"
                 let trace = traces.remove(id)
                 let result = match trace {
                     .Some(_) if conflicts.contains(id) => "invalid",
+                    .Some(i) if w.checks[i].state == "executed" && (!executed.contains(trigger) || repeated.contains(trigger)) => "invalid",
                     .Some(i) => check_effect(a, w.checks[i]),
                     .None => "missing"
                 }
