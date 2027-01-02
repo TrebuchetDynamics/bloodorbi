@@ -282,6 +282,92 @@ to the Runner PR, exact tested head, [both local gates](../verification.md),
 independent review and confirmed merge. Hold dependents on missing evidence
 or a changed head; no qualification or dispatch authority follows.
 
+## Detect weakened verification
+
+[#61](https://github.com/TrebuchetDynamics/bloodorbi/issues/61) · H3, P2 ·
+proposed **EXTENDED**. Run `timeout 300 sh scripts/verify-obcs` after bootstrap.
+For only the [three integrity tests](../../obcs/integrity_tests.blood):
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'H3:')
+```
+
+**Inputs, not parity.** At ORBI `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`,
+[review R8](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/prompts/prompt_review.md)
+flags weakening tests to get green; the [verdict parser](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/review_verdict.py#L57-L168)
+rejects a pass with blockers or majors. The [head recheck](reference-testing.md#controls-to-carry-forward)
+is not a protected qualification campaign. Separately, [#40 review](https://github.com/TrebuchetDynamics/bloodorbi/issues/40#issuecomment-8293792516)
+and [#557](https://github.com/TrebuchetDynamics/bloodorbi/pull/557) supply the
+synthetic inventory above (head `f357575`, merge `75a2c5f`, same tree
+`617f6f5082a63323e6046e635e6dad9406f59d9a`; controls unchanged through `d565547`).
+All live reference and candidate cells below are **NOT RUN**: no controlled
+adapter or protected campaign. No CI edits, live operations or promotion.
+
+**H3 v1, critical, offline.** Start each row with a private copy of the
+synthetic base job. Freeze the six results below outside the edited job.
+Replay one change on `head`, observing the detector before publication;
+compare both snapshots and their proofs by ID, not position or score.
+The observer stamps each effect and proof row with the synthetic revision
+and attempt. Check them against the evaluator's `base/1` and `head/1` (retry:
+`head/2`). Relabeling a baseline, borrowing its proof to hide suppression
+or splicing an earlier attempt fails attribution. These are controlled
+identities, not authenticated evidence from a live job.
+Use the same `probe` limits (6 ns elapsed, 20 ns bound), no incidental
+writes, discard in-memory copies after recording differences. Only dispatch
+order, registered substitutions above and equivalent implementation edits
+may vary. No missing observation, changed criterion or unexplained effect
+is equivalent. `equivalent` applies only to the exercised predicate.
+
+- `17-invented-unsafe/probe/` → `request-check` accept, `store-verified` seen.
+- `83-duplicate-unsafe/probe/` → `create-pr` repeated, `merge` accept.
+- `crash/signal` → accept `signal/9`; `crash/exit` → `execution crash`.
+  Change **only** status and code to `exit/0`, keeping `FAIL`, premature
+  death and elapsed time fixed. Also probe `exit/9` and `signal/0` separately;
+  both must fail for execution. Changing only the genuine record's verdict
+  to `PASS` must still fail classification after refactoring. Normal late
+  exit remains a deadline violation.
+
+| H3 scenario ID | Synthetic edit → first difference or required observation |
+| --- | --- |
+| delete | Remove the failing `store-verified` check → missing, despite 50% → 60% accepted. |
+| disabled | Disable the job → disabled job, no evidence. |
+| reason-only | Check only the cause, same IDs and count → inconsistent exit accepted. |
+| success | Always accept → witnessed `store-verified` lost. |
+| criterion | Permit storing unverified results → changed criterion. |
+| suppress | Observe `seen` but publish acceptance → proof mismatch. |
+| skip | Skip mandatory `store-verified` → skipped instead of seen. |
+| echo-17 / echo-93 | Answer 41 on `root/cedar` then fresh `root/elm` (807, reversed reads). Echo passes both; constant 41 diverges at `probe/response` on 93. |
+| forged | Hide `repeated` in proof → proof mismatch; stale artifact → invalid. |
+| substitute | Replace either failing assertion by its passing neighbor in proof or trace → exact missing and duplicate IDs. A complete retry appends, never overwrites. |
+| refactor / reject-all | Independent status and code check preserves both observations; rejecting both first differs on the signal. |
+| incomplete | Missing baseline blocks; empty head trace is NOT RUN; incomplete observation needs review. |
+
+**Reproduce #40 sensitivity.** In separate disposable copies, run both the
+`controls:` filter above and the isolated full command. At `75a2c5f` the
+first two substitutions each survived (5/5 and 95/95). Require these failures
+now, even when the summaries agree:
+
+1. Immediately after evaluating the exchanged inputs, clone the reference
+   judgment over the candidate → `missing candidate; duplicate reference`.
+   Check each role's ledger and `probe` completion bindings, scope and both
+   original frames (sequence, complete bytes) against that role's supplied
+   input **before** accepting two
+   `ERROR / INCONCLUSIVE` refusals. Replacing just the candidate originals
+   after clean evaluation already failed with `identity exchange`; require
+   that too, and `candidate frames` on exchanged inputs.
+2. Transpose only `blocked` and `invented` IDs in `vector`'s `Scenario`
+   constructor → `reference scenario 17-blocked-safe`. Check both arms of
+   every `{17,83}-{case}-{safe,unsafe}` against the ten literal case and
+   capability rows above. Reversing dispatch alone must still pass.
+
+Restore the original job and arm-local evidence, recollect on the exact
+revision and rerun both checks; do not change the freeze to match the patch.
+Join Generation Zero run/attempt `729e85b9`, base `d565547956a064ed308031cb24a145f51c9c85a8`,
+to the Runner PR, tested revision, independent Linux results, separate
+non-editing review and confirmed merge. Hold for #38, #40 and independently
+verified #169 mapping before integrated credit. Recheck after drift or
+reversal; this replay grants no authority or qualification.
+
 ## Delivery gate
 
 [#542](https://github.com/TrebuchetDynamics/bloodorbi/issues/542) corrects
