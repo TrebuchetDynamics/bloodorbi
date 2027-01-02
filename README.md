@@ -4,8 +4,8 @@ BloodOrbi is a planned successor to ORBI, written in Blood, a language that
 compiles to native code. The goal is to take an approved GitHub issue through
 implementation, testing and independent review to a verified merge.
 
-**Today the CLI only reports its version and usage.** It doesn't run agents
-or replace ORBI.
+**The CLI reports its version and checks local prerequisites.** It doesn't
+run agents or replace ORBI.
 
 ## Build and run locally
 
@@ -26,15 +26,45 @@ timeout 10 build/bloodorbi version
 
 Bootstrap downloads and verifies [Blood 0.0.28](blood.pin) in `.tools/` on
 first use. Verification works offline: it checks and lints the package, runs
-three native tests, builds `build/bloodorbi` and checks the CLI. Look for
+48 native tests, builds `build/bloodorbi` and checks the CLI. Look for
 `Native CLI smoke passed`. The last command exits 0 and prints:
 
 ```text
 bloodorbi 0.1.0-dev
 ```
 
-`--version` prints the same line. With no arguments the CLI prints usage.
-Unknown commands print an error on stderr and exit 2.
+`--version` prints the same line. With no arguments the CLI prints the
+original usage line and does nothing else. Unknown commands print an error
+on stderr and exit 2.
+
+### Command reference
+
+Run `build/bloodorbi doctor` to check the platform and look for Git without
+running it. Use `version --json`, `--version --json` or `doctor --json` for
+one JSON document on stdout, including on error. For example, without Git:
+
+```json
+{"schema_version":1,"command":"doctor","status":"blocked","code":3,"reason":"Install Git on PATH","checks":[{"name":"platform","code":0,"reason":"Linux x86-64"},{"name":"git","code":3,"reason":"Install Git on PATH"}]}
+```
+
+Read `code` (also the process exit) and `status`, not the display text in
+`reason`. Each check has a name, code and safe reason. Reject other schema
+versions. An invalid command or option gives `2 usage` before any checks;
+use exactly one trailing `--json`, with no value. A misplaced, repeated or
+`--json=...` option still selects machine error output. Human errors go to
+stderr only.
+
+- `0 ok`: request fulfilled. Version reports `bloodorbi 0.1.0-dev` as its reason.
+- `1 failed`: check directory access and Git execute permissions.
+- `3 blocked`: install Git or put its directory on `PATH`, then rerun doctor.
+- `4 unsupported`: use a supported host and a regular Git executable.
+
+Doctor keeps all findings; failed takes precedence over blocked, then
+unsupported. It checks Linux and x86-64 architecture, not CPU extensions or
+libc versions: the build prerequisites above still apply. It checks `git`
+metadata in absolute `PATH` directories only (regular file with an execute
+bit), not effective permissions, identity, contents or version. No provider,
+network, worker, prompt or state change is needed.
 
 To verify a specific revision, follow the
 [clean verification sequence](docs/verification.md#clean-run),
@@ -59,8 +89,8 @@ including the offline toolchain smoke test and clean Git status before and after
 No engine, model or desktop driver is integrated or needed for this build.
 The [proposed architecture](docs/architecture/README.md) keeps scheduling,
 checks and publication in native Blood. Only BloodDive would observe or act
-on an isolated desktop, with separate authorization. ORBI's `status`, `config`,
-`explain` and `doctor` commands are not available.
+on an isolated desktop, with separate authorization. `status`, `config`,
+`explain` and `plan` are not available.
 
 The separate OBCS package checks specifications and synthetic records, not
 live engines. See the [selection decision and evidence limits](docs/decisions/engine.md)

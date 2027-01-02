@@ -2,7 +2,7 @@ namespace bloodorbi
 
 test "both version forms identify BloodOrbi" {
     for arg in ["version", "--version"] {
-        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
             std.sys.Env.Test.push_arg(arg)
             assert main()? == 0
             assert std.sys.Stdio.Capture.stdout_text()? == "bloodorbi 0.1.0-dev\n"
@@ -12,7 +12,7 @@ test "both version forms identify BloodOrbi" {
 }
 
 test "no arguments shows usage" {
-    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert main()? == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "Usage: bloodorbi version | --version\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -20,10 +20,84 @@ test "no arguments shows usage" {
 }
 
 test "unknown command reports usage on stderr" {
-    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("bogus")
         assert main()? == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert std.sys.Stdio.Capture.stderr_text()? == "Unknown command. Usage: bloodorbi version | --version\n"
+    }
+}
+
+test "doctor: missing Git is blocked, not usage" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("PATH", "/private-canary")
+        std.sys.Env.Test.push_arg("doctor")
+        std.sys.Env.Test.push_arg("--json")
+        assert main()? == 3
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert !text.contains("private-canary")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let result = std.json.decode<CliResult>(text)?
+        assert result.status == "blocked" && result.code == 3
+        assert result.checks[1] == CliCheck { name: "git", code: 3, reason: "Install Git on PATH" }
+    }
+}
+
+test "doctor: malformed machine requests never run checks or reflect input" {
+    let requests: Vec<Vec<str>> = [["bogus", "--json"], ["--json"], ["--json", "doctor"],
+        ["doctor", "--json", "--json"], ["doctor", "--format", "--json"],
+        ["doctor", "--json=private-canary"], ["version", "--json", "extra"]]
+    for args in requests {
+        provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+            for arg in args { std.sys.Env.Test.push_arg(arg) }
+            let status = main()?
+            assert status == 2
+            let text = std.sys.Stdio.Capture.stdout_text()?
+            let result = std.json.decode<CliResult>(text)?
+            assert result.schema_version == 1 && result.command == "unknown"
+            assert result.status == "usage" && result.code == 2 && result.checks.is_empty()
+            assert !text.contains("private-canary") && std.sys.Stdio.Capture.stderr_text()? == ""
+        }
+    }
+}
+
+test "doctor: invalid bytes cannot leak into JSON" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg_bytes([255])
+        std.sys.Env.Test.push_arg("--json")
+        let status = main()?
+        assert status == 2
+        let result = std.json.decode<CliResult>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert result.command == "unknown" && result.checks.is_empty()
+    }
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set_bytes("PATH", [255])?
+        std.sys.Env.Test.push_arg("doctor")
+        std.sys.Env.Test.push_arg("--json")
+        assert main()? == 3
+        let result = std.json.decode<CliResult>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert result.checks[1].reason == "Install Git on PATH"
+    }
+}
+
+test "doctor: failed before blocked before unsupported, preserving all findings" {
+    let denied = CliCheck { name: "a", code: 1, reason: "denied" }
+    let missing = CliCheck { name: "b", code: 3, reason: "missing" }
+    let incompatible = CliCheck { name: "c", code: 4, reason: "incompatible" }
+    let orders: Vec<Vec<CliCheck>> = [
+        [denied.clone(), missing.clone(), incompatible.clone()],
+        [incompatible.clone(), missing.clone(), denied],
+        [missing.clone(), incompatible.clone()], [incompatible.clone(), missing], [incompatible]
+    ]
+    for checks in orders {
+        let result = doctor_result(checks)
+        assert result.checks == checks
+        if checks.len() == 3 {
+            assert result.code == 1 && result.status == "failed" && result.reason == "denied"
+        } else if checks.len() == 2 {
+            assert result.code == 3 && result.status == "blocked" && result.reason == "missing"
+        } else {
+            assert result.code == 4 && result.status == "unsupported" && result.reason == "incompatible"
+        }
     }
 }

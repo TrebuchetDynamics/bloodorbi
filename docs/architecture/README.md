@@ -10,11 +10,13 @@ dispatch rights.
 
 ## Where to put a change
 
-**Available at `117cd324` and unchanged by this amendment:** the standalone
-[package](../../bloodorbi/package.blood) has entry `bloodorbi.main`, Env and
-Stdio only, and [no dependencies](../../bloodorbi/package.lock).
-[main.blood](../../bloodorbi/main.blood) handles usage, version and errors;
-[main_tests.blood](../../bloodorbi/main_tests.blood) tests them. The separate
+**Current CLI (#84):** the standalone [package](../../bloodorbi/package.blood)
+has entry `bloodorbi.main`, Env, Fs and Stdio only, and
+[no dependencies](../../bloodorbi/package.lock).
+[main.blood](../../bloodorbi/main.blood) handles usage, version, doctor and
+errors; [main_tests.blood](../../bloodorbi/main_tests.blood) tests them.
+Doctor uses Fs only for Git metadata. The capability itself is broader:
+check actual process effects, not just the declaration. The separate
 [process](../../compat/process/package.blood) and [data](../../compat/data/package.blood)
 probes grant nothing to this package.
 
@@ -100,7 +102,8 @@ expectations without running either program. `integrity_tests.blood` replays
 H3 detector edits against frozen controls; `retention_tests.blood` checks F3
 interruption and retention. `installation_tests.blood` holds the offline
 A1–A4 cases, including the #5 launch versus mapping-gap controls.
-`dependency_tests.blood` compares synthetic D1 and D3 dependency traces.
+`dependency_tests.blood` compares synthetic D1 and D3 dependency traces;
+`admission_tests.blood` covers E1 and E2 admission.
 [manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
 uses synthetic custody only. [measurement.blood](../../obcs/measurement.blood)
@@ -270,7 +273,7 @@ set -eu
 doc=docs/architecture/README.md
 grep -Fq "($doc)" AGENTS.md
 grep -Fxq '    entry: "bloodorbi.main"' bloodorbi/package.blood
-grep -Fxq '    caps: [.Env, .Stdio]' bloodorbi/package.blood
+grep -Fxq '    caps: [.Env, .Fs, .Stdio]' bloodorbi/package.blood
 grep -Fxq 'namespace bloodorbi' bloodorbi/main.blood
 grep -Fxq '  deps: []' bloodorbi/package.lock
 grep -Fxq '    entry: "bloodorbi.obcs.main"' obcs/package.blood
@@ -286,6 +289,7 @@ bloodorbi/main.blood
 bloodorbi/main_tests.blood
 bloodorbi/package.blood
 bloodorbi/package.lock
+obcs/admission_tests.blood
 obcs/baseline-v1.json
 obcs/benchmark.blood
 obcs/benchmark_tests.blood
@@ -324,7 +328,7 @@ cp -R bloodorbi obcs "$trial/"
   git init -q
   git add bloodorbi obcs
   inventory
-  for file in obcs/benchmark.blood obcs/benchmark_tests.blood obcs/controls_tests.blood obcs/dependency_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
+  for file in obcs/admission_tests.blood obcs/benchmark.blood obcs/benchmark_tests.blood obcs/controls_tests.blood obcs/dependency_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
       obcs/installation_tests.blood obcs/integrity_tests.blood obcs/retention_tests.blood obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
     mv "$file" held
     git add -u obcs
@@ -343,8 +347,8 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require 21
-`Recheck the package inventory` refusals (19 missing files from the loop
+Expect exit 0 and `Layout and both routes checked`. Require 22
+`Recheck the package inventory` refusals (20 missing files from the loop
 above, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,

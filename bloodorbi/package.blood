@@ -1,5 +1,5 @@
 Package {
     name: "bloodorbi"
     entry: "bloodorbi.main"
-    caps: [.Env, .Stdio]
+    caps: [.Env, .Fs, .Stdio]
 }
