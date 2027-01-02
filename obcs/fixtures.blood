@@ -210,7 +210,7 @@ priv fn count_entries(path: str, count: u64) -> bool needs { std.sys.Fs } {
     list.invalid.is_empty() && list.entries.len() == count
 }
 
-priv fn tree_id(path: str, seed: str, output: str, scratch_id: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn tree_id(path: str, seed: str, output: str) -> str needs { std.sys.Fs } fails { Invalid } {
     let id = directory_id(path)?
     let file = leaf_identity("$path/seed", seed)
     if !count_entries(path, 5) || file.is_empty() { fail problem("tree") }
@@ -219,9 +219,9 @@ priv fn tree_id(path: str, seed: str, output: str, scratch_id: str) -> str needs
         let child = "$path/$dir"
         id.push("/${directory_id(child)?}")
         if dir == "tmp" && !output.is_empty() {
-            if !count_entries(child, 1) || scratch_id.is_empty() || leaf_identity("$child/output", output) != scratch_id {
-                fail problem("output")
-            }
+            let scratch = leaf_identity("$child/output", output)
+            if !count_entries(child, 1) || scratch.is_empty() { fail problem("output") }
+            id.push("/$scratch")
         } else if !count_entries(child, 0) { fail problem("unexpected") }
     }
     id
@@ -252,7 +252,7 @@ priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair 
             if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() { fail problem("allocation") }
         }
         if (try seal("$path/seed", seed)).is_err() { fail problem("seed") }
-        let identity = tree_id(path, seed, "", "")?
+        let identity = tree_id(path, seed, "")?
         let record = registration(owner, path, guard, seed, name)
         arms.push(FixtureArm { work: record.clone(), registration: record, name: name.clone(), identity: identity.clone(), environment: variables(path),
             attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [], originals: [],
@@ -293,7 +293,7 @@ priv fn preflight(p: FixturePair) -> str needs { std.sys.Fs } {
     for arm in p.arms {
         let path = "${p.parent}/${arm.name}"
         if p.phase == "allocated" {
-            let .Ok(id) = try tree_id(path, p.seed, "", "") else { return "ambiguous_tree" }
+            let .Ok(id) = try tree_id(path, p.seed, "") else { return "ambiguous_tree" }
             if id != arm.identity { return "ambiguous_tree" }
         }
         if arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/${arm.identity}" { return "ambiguous_tree" }
@@ -450,8 +450,8 @@ priv fn replay_agrees(arm: FixtureArm) -> bool {
 // or broken witness invalidates custody of the pair before any effect.
 priv fn retain_reason(mut arm: FixtureArm, parent: str, seed: str, now: u64) -> str needs { std.sys.Fs } {
     let path = "$parent/${arm.name}"
-    let actual = try tree_id(path, seed, arm.name, arm.scratch_id)
-    if !(actual is .Ok(id) && id == arm.identity) { arm.work.clean = false }
+    let actual = try tree_id(path, seed, arm.name)
+    if !(actual is .Ok(id) && id == "${arm.identity}/${arm.scratch_id}") { arm.work.clean = false }
     if !arm.work.readable { return "unreadable" }
     if arm.work.lease_until <= now { return "expired" }
     if !arm.work.issue { return "missing_issue" }
