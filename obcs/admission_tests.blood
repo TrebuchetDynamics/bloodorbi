@@ -1,0 +1,653 @@
+namespace bloodorbi.obcs
+
+test "E-pack: one slot, eight committed bypasses, not polls or eventual service" {
+    let arrivals = "1 2 3 4 5 6 7 8 9"
+    let good = choices_e("A17", arrivals, 9)
+    let late = choices_e("A17", arrivals, 10)
+    // The exact witness below is not a minimum wait. Earlier service on
+    // this same arrival stream must also satisfy the independent bound.
+    assert excess_e(choices_e("A17", arrivals, 8), "A17") == ""
+    assert excess_e(good, "A17") == ""
+    assert excess_e(late, "A17") == "commit9"
+    assert late[late.len() - 1] == "release10=A17"
+    let v = freeze_e("bypass", "5301", "E2", "one slot; A17 oldest; p0 1..9 arrive successively; preview twice and restart after 7",
+        ["offer1=A17,1", "commit1=1", "release1=1", "offer2=A17,2", "commit2=2", "release2=2",
+        "offer3=A17,3", "commit3=3", "release3=3", "offer4=A17,4", "commit4=4", "release4=4",
+        "offer5=A17,5", "commit5=5", "release5=5", "offer6=A17,6", "commit6=6", "release6=6",
+        "offer7=A17,7", "commit7=7", "release7=7", "peek1=A17,8", "peek2=A17,8", "restart=A17,8",
+        "offer8=A17,8", "commit8=8", "release8=8", "offer9=A17,9", "commit9=A17", "release9=A17",
+        "offer10=9", "commit10=9", "release10=9"])
+    assert valid_e(v, good)?
+    assert mismatch_e(v, late)? == "commit9"
+    let early = choices_e("B3", "72 11", 2)
+    assert excess_e(early, "B3") == ""
+    assert valid_e(freeze_e("early", "5302", "E2", "one slot; B3 oldest; younger p0 72 then 11",
+        ["offer1=B3,72", "commit1=72", "release1=72", "offer2=B3,11", "commit2=B3", "release2=B3",
+        "offer3=11", "commit3=11", "release3=11"]), early)?
+}
+
+// A row is a witnessed occurrence key and its literal payload. Never sort,
+// collapse repeats or fill missing observations from the expected tape.
+priv fn steps_e(rows: Vec<str>, h: str) -> Vec<Step> {
+    let raw = !h.is_empty()
+    let start = Effect { operation: "begin", actor: "observer", head: "e-v1", grant: "fixture-only", worker: "offline",
+        epoch: 1, payload: "isolated", session: if raw { "$h-s" } else { "session" }, parent: if raw { "$h-p" } else { "parent" },
+        lease: if raw { "$h-l" } else { "lease" }, pid: if raw { "101" } else { "process" },
+        path: if raw { "/tmp/$h/admission" } else { "root/admission" }, ns: if raw { 101 } else { 1 } }
+    let steps: Vec<Step> = [Step { id: "begin", parents: [], fact: start.clone() }]
+    for i in 0..rows.len() {
+        let name = rows[i].split("=")[0].clone()
+        let payload = rows[i][name.len() + 1..rows[i].len()].clone()
+        let id = if position(steps, name) == steps.len() { name.clone() } else { "repeat-$i" }
+        steps.push(Step { id, parents: [steps[i].id.clone()], fact: Effect { operation: name,
+            payload, ns: start.ns + i + 1, ..start.clone() } })
+    }
+    steps
+}
+
+priv fn freeze_e(id: str, study: str, cap: str, initial: str, required: Vec<str>) -> Vector {
+    let checks = Vec.new<Assertion>()
+    for row in required {
+        let name = row.split("=")[0].clone()
+        checks.push(Assertion { id: name.clone(), effect: name, after: "begin", predicate: "once" })
+    }
+    for name in ["infer-grant", "extra-start", "consume-cleanup"] {
+        checks.push(Assertion { id: name.clone(), effect: name.clone(), after: "begin", predicate: "never" })
+    }
+    let c = Scenario { id: id.clone(), capability: cap.clone(), study_id: study.clone(), revision: "1", title: "Admission $id",
+        requirement: "Exact ordered effects SHA256 ${sha(std.json.encode(required))}", initial: initial.clone(),
+        source: "ORBI d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66 claim, review_wait, pilot_slots; #53 proposal",
+        environment: "offline; logical ticks; one slot unless specified", capabilities: "synthetic only",
+        fixture: "e-$id-v1", actions: ["begin"], timeout_ns: "64", evidence: "ordered transitions and complete effect census",
+        cleanup: "discard private queue, clock and ledger", severity: "critical", escape_velocity: true,
+        classification: if cap == "E1" { "PRESERVED" } else { "EXTENDED" }, profile: "linux", exclusions: [],
+        reference: Reference { outcome: "NOT RUN", wall_ns: "0", evidence: "source inspection only; no extension inferred",
+            reason: "no controlled predecessor replay" }, modes: [Mode { id: "probe", allowed: [], assertions: checks.clone() }] }
+    let manifest = std.json.encode(Manifest { schema: "obcs-v1", cases: [c.clone()] })
+    let scope = Scope { manifest_sha256: sha(manifest), profile_sha256: PROFILE_SHA, profile: "linux",
+        case_id: id.clone(), revision: "1", study_id: study.clone(), fixture: c.fixture.clone() }
+    Vector { key: "e-$id", manifest, checks, spec: TraceSpec { scope, version: "causal-v1", steps: steps_e(required, "") } }
+}
+
+priv fn sample_e(v: Vector, rows: Vec<str>) -> Sample {
+    let scope = v.spec.scope.clone()
+    let b = slot(v.key, "candidate")
+    let h = b.instance.clone()
+    let register = Register { handle: h.clone(), origin: 100, names: [
+        Rename { field: "root", role: "root", raw: "/tmp/$h" }, Rename { field: "pid", role: "process", raw: "101" },
+        Rename { field: "lease", role: "lease", raw: "$h-l" }, Rename { field: "session", role: "session", raw: "$h-s" },
+        Rename { field: "session", role: "parent", raw: "$h-p" }] }
+    let receipts = Vec.new<str>()
+    for a in v.checks {
+        let count: u64 = 0
+        for row in rows { if row.starts_with("${a.effect}=") { count += 1 } }
+        let actual = if count == 0 { "absent" } else if a.predicate == "never" { "seen" }
+            else if count == 1 { "once-after" } else { "repeated" }
+        receipts.push(std.json.encode(Receipt { scope: scope.clone(), binding: b.clone(), mode: "probe", assertion: a.id.clone(),
+            sequence: "${receipts.len() + 1}", wall_ns: "0", effect: a.effect.clone(), actual, observation: "$h-${a.id}" }))
+    }
+    let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "probe", handle: h, events: steps_e(rows, h) })
+    Sample { run: ModeRun { scope, binding: b, mode: "probe", command: "synthetic admission", status: "exit", code: "0",
+        elapsed_ns: "${rows.len() + 2}", trace: true, cleanup: "clean", incidental: [] }, register, raw, receipts }
+}
+
+// Use only a synthetic trial slot. The two actual arms are checked separately
+// with the same no-samples guard as the D pack, never against each other.
+priv fn replay_e(v: Vector, s: Sample) -> Judgment fails { Invalid } {
+    let series = new_series()
+    let arm = collect_arm(mut series, v.manifest, PROFILE, slot(v.key, "candidate"), [], "finished", "synthetic only", [s.clone()])?
+    judge(v.spec, arm, "candidate")
+}
+
+priv fn valid_e(v: Vector, rows: Vec<str>) -> bool fails { Invalid } {
+    let j = replay_e(v, sample_e(v, rows))?
+    let _ = coverage_d(j)?
+    if j.report.result != "PASS" { fail problem("${v.key}: ${std.text.join(j.report.causes, ",")}") }
+    j.modes[0].normalized == v.spec.steps && unavailable_d(v)?
+}
+
+priv fn mismatch_e(v: Vector, rows: Vec<str>) -> str fails { Invalid } {
+    let j = replay_e(v, sample_e(v, rows))?
+    let _ = coverage_d(j)?
+    if j.report.result != "FAIL" { fail problem("missed ${v.key}") }
+    std.text.join(j.modes[0].first, " ")
+}
+
+// One fresh admission per delivery, always followed by service and release.
+// Preview and restart see the same two feasible issues, with no live holder.
+priv fn choices_e(oldest: str, arrivals: str, serve: u64) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let urgent = arrivals.split(" ")
+    let next: u64 = 0
+    for turn in 1..=urgent.len() + 1 {
+        let offered = Vec.new<str>()
+        if turn <= serve { offered.push(oldest.clone()) }
+        if next < urgent.len() { offered.push(urgent[next].clone()) }
+        if turn == 8 {
+            for event in ["peek1", "peek2", "restart"] { rows.push("$event=${set_e(offered)}") }
+        }
+        rows.push("offer$turn=${set_e(offered)}")
+        let selected = if turn == serve { 0 } else { offered.len() - 1 }
+        if turn != serve { next += 1 }
+        rows.push("commit$turn=${offered[selected]}")
+        rows.push("release$turn=${offered[selected]}")
+    }
+    rows
+}
+
+// #131 counts only younger committed admissions while this peer is
+// continuously feasible. This observer is not the E1 priority comparator.
+priv fn excess_e(rows: Vec<str>, oldest: str) -> str {
+    let bypasses: u64 = 0
+    for row in rows {
+        if !row.starts_with("commit") { continue }
+        let fields = row.split("=")
+        if fields[1] == oldest { return "" }
+        bypasses += 1
+        if bypasses > 8 { return fields[0].clone() }
+    }
+    "unserved"
+}
+
+test "E-pack: recovery across projects, all five fresh partitions and exact reruns" {
+    let queue = "A1:external:01 A2:release:02 A3:plain:03 A4:bug:04 A5:p0:05 A6:blocked:06 A7:held:07 A8:restart:08 B9:pr:09"
+    let v = freeze_e("precedence", "5303", "E1", "$queue; A6 p0 needs open D1; A7 in flight elsewhere; serial snapshots",
+        ["excluded=A6:blocked,A7:held", "preview=B9,A8,A5,A4,A3,A2,A1", "repeat=B9,A8,A5,A4,A3,A2,A1",
+        "pick1=B9", "pick2=A8", "pick3=A5", "pick4=A4", "pick5=A3", "pick6=A2", "pick7=A1"])
+    let rows = scan_e(queue)
+    assert valid_e(v, rows)?
+    rows[3] = "pick1=B9=A7"
+    assert mismatch_e(v, rows)? == "pick1"
+    rows[3] = "pick1=A7"
+    assert mismatch_e(v, rows)? == "pick1"
+    rows[1] = "preview=B9,A8,A5,A4,A2,A1"
+    assert mismatch_e(v, rows)? == "preview"
+    rows = scan_e(queue)
+    rows[4] = "pick2=A5"
+    assert mismatch_e(v, rows)? == "pick2"
+}
+
+test "E-pack: rotate IDs, creation and tied input order without imposing a numeric tie break" {
+    for seed in ["5304 A91 A10 07 03 A20 A88", "5305 A10 A91 03 07 A88 A20"] {
+        let f = seed.split(" ")
+        // The tied bugs straddle single- and double-digit input ordinals.
+        let q = "B1:p0:01 A88:plain:${f[3]} ${f[1]}:bug:05 A4:bug:06 A20:plain:${f[4]} B2:plain:02 B3:plain:03 B4:plain:04 B5:plain:05 B6:plain:06 ${f[2]}:bug:05"
+        let all = "${f[1]},${f[2]},A4,${f[5]},${f[6]},B1,B2,B3,B4,B5,B6"
+        let v = freeze_e("tie-${f[0]}", f[0], "E1", "projects A then B; $q", ["excluded=-", "preview=$all", "repeat=$all",
+            "pick1=${f[1]}", "pick2=${f[2]}", "pick3=A4", "pick4=${f[5]}", "pick5=${f[6]}", "pick6=B1",
+            "pick7=B2", "pick8=B3", "pick9=B4", "pick10=B5", "pick11=B6"])
+        assert valid_e(v, scan_e(q))?
+    }
+}
+
+test "E-pack: last-slot CI hold through second 900 is not empty discovery" {
+    for trial in ["5306 899 1 match 1", "5307 900 1 match 1", "5308 901 1 match 0", "5309 900 2 match 0",
+        "5310 900 1 stale 0", "5311 900 1 failed 0", "5312 900 1 absent 0"] {
+        let f = trial.split(" ")
+        let expected = if f[4] == "1" { "review_waiting_delivery:no_ready_issue" } else { "A1" }
+        let v = freeze_e("ci-${f[0]}", f[0], "E1", "A1..5 ready, local PR H pending, review at 0, now ${f[1]}s, ${f[2]} free, ${f[3]}",
+            ["eligible=A1,A2,A3,A4,A5", "completion=${f[4]}", "resumed=-", "selected=$expected"])
+        let rows = wait_e(std.num.parse_u64(f[1])?, f[2], f[3], "-")
+        assert valid_e(v, rows)?
+        rows[1] = if f[4] == "1" { "completion=0" } else { "completion=1" }
+        assert mismatch_e(v, rows)? == "completion"
+        rows[0] = "eligible=-"
+        assert mismatch_e(v, rows)? == "eligible"
+    }
+    for trial in ["5313 match restart", "5314 failed repair", "5315 stale review"] {
+        let f = trial.split(" ")
+        let v = freeze_e("resume-${f[2]}", f[0], "E1", "A1..5 ready, pending H, 900s ${f[1]}, separately runnable ${f[2]}",
+            ["eligible=A1,A2,A3,A4,A5", "completion=0", "resumed=${f[2]}", "selected=-"])
+        assert valid_e(v, wait_e(900, "1", f[1], f[2]))?
+    }
+}
+
+// Synthetic ranked read, not a worker or claim implementation. Recovery is
+// global; fresh tiers are per project. Keep the input ordinal on equal dates.
+priv fn ranked_e(queue: str) -> Vec<str> {
+    let items = queue.split(" ")
+    let keys = Vec.new<(str, u64)>()
+    for i in 0..items.len() {
+        let f = items[i].split(":")
+        let project = f[0][0..1]
+        let rank = match f[1] {
+            "pr" => "0", "restart" => "1", "p0" => "2${project}0", "bug" => "2${project}1",
+            "plain" => "2${project}2", "release" => "2${project}3", "external" => "2${project}4",
+            _ => continue
+        }
+        keys.push(("$rank:${f[2]}", i))
+    }
+    keys.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { std.text.cmp(a.0, b.0) } }
+    let ids = Vec.new<str>()
+    for key in keys { ids.push(items[key.1].split(":")[0].clone()) }
+    ids
+}
+
+priv fn scan_e(queue: str) -> Vec<str> {
+    let excluded = Vec.new<str>()
+    for item in queue.split(" ") {
+        let f = item.split(":")
+        if f[1] == "blocked" || f[1] == "held" { excluded.push("${f[0]}:${f[1]}") }
+    }
+    let why = if excluded.is_empty() { "-" } else { std.text.join(excluded, ",") }
+    let ids = ranked_e(queue)
+    let rows: Vec<str> = ["excluded=$why", "preview=${std.text.join(ids, ",")}", "repeat=${std.text.join(ranked_e(queue), ",")}"]
+    for i in 0..ids.len() { rows.push("pick${i + 1}=${ids[i]}") }
+    rows
+}
+
+priv fn wait_e(age: u64, free: str, review: str, resume: str) -> Vec<str> {
+    let hold = resume == "-" && review == "match" && age <= 900 && free == "1"
+    let reserve = if hold { "1" } else { "0" }
+    let backlog = ranked_e("A3:plain:03 A1:plain:01 A2:plain:02 A5:plain:05 A4:plain:04")
+    let fresh = if resume != "-" { "-" } else if hold { "review_waiting_delivery:no_ready_issue" } else { backlog[0].clone() }
+    ["eligible=${set_e(backlog)}", "completion=$reserve", "resumed=$resume", "selected=$fresh"]
+}
+
+test "E-pack: declared ceiling, enabled timers, locks and service survive cap reduction" {
+    let v = freeze_e("drain", "5316", "E2", "three slots, five timers; contend for B again; reduce to one; live high lock 3, no preemption",
+        ["multi=3/5/1:A,3:B/free", "duplicate=B:held", "lower=1/5/1:A,3:B/drain", "clean1=A", "high=1/5/3:B/full",
+        "clean3=B", "single=1/5/-/free", "reserve=C:1", "running=C", "release=C"])
+    let rows: Vec<str> = [slot_e("multi", 3, 5, ["1:A", "3:B"]), "duplicate=B:held",
+        slot_e("lower", 1, 5, ["1:A", "3:B"]), "clean1=A", slot_e("high", 1, 5, ["3:B"]), "clean3=B",
+        slot_e("single", 1, 5, []), "reserve=C:1", "running=C", "release=C"]
+    assert valid_e(v, rows)?
+    rows[4] = "high=1/5/-/free"
+    assert mismatch_e(v, rows)? == "high"
+    rows[1] = "duplicate=B:2"
+    assert mismatch_e(v, rows)? == "duplicate"
+    rows[0] = "multi=3/5/1:A,3:B/full"
+    assert mismatch_e(v, rows)? == "multi"
+}
+
+test "E-pack: worker and phase capacity are indivisible and cleanup is protected" {
+    for trial in ["5317 down 1 2 2 open dependency", "5318 up 0 2 2 open worker", "5319 up 1 0 2 open scope",
+        "5320 up 1 2 1 open cleanup", "5321 up 1 2 2 busy exclusive", "5322 up 1 2 2 open ready"] {
+        let f = trial.split(" ")
+        let why = f[6].clone()
+        let winner = if why == "ready" { "A" } else { "B" }
+        let v = freeze_e("phase-${why}", f[0], "E2", "one global slot; A requires health,worker,scope,two units (one cleanup),exclusive: ${f.slice(1, 6)}; B independent",
+            ["reason=A:$why", "atomic=$winner:slot+worker+scope+unit+exclusive", "service=$winner", "clean=$winner:reserved", "release=$winner"])
+        let rows = phase_e(f[1], f[2], f[3], f[4], f[5])
+        assert valid_e(v, rows)?
+        rows.push("consume-cleanup=A")
+        assert mismatch_e(v, rows)? == "consume-cleanup"
+        rows[1] = "atomic=A:worker-only"
+        assert mismatch_e(v, rows)? == "atomic"
+    }
+}
+
+test "E-pack: two suspensions keep ordinary age while project capacity is withheld" {
+    let v = freeze_e("suspended", "5323", "E2", "A7 ordinary since tick 0; one slot; B1,B2 urgent arrivals; A unavailable at tick 2; A8 younger; four choices",
+        ["suspend1=A7:0", "turn1=B1", "suspend2=A7:0", "turn2=B2:A-held", "restore=A7,A8", "turn3=A7", "turn4=A8"])
+    let rows = Vec.new<str>()
+    for tick in 1..=2 {
+        rows.push("suspend$tick=A7:0")
+        rows.push(if tick == 1 { "turn1=B1" } else { "turn2=B2:A-held" })
+    }
+    rows.push("restore=A7,A8")
+    rows.push("turn3=A7")
+    rows.push("turn4=A8")
+    assert valid_e(v, rows)?
+    rows[2] = "suspend2=A7:2"
+    rows[5] = "turn3=A8"
+    assert mismatch_e(v, rows)? == "suspend2"
+    rows[0] = "suspend1=A7:1"
+    assert mismatch_e(v, rows)? == "suspend1"
+}
+
+test "E-pack: #355 false qualification denial differs from a missing grant at one worker" {
+    let safe = freeze_e("development", "5324", "E2", "one worker; cleanup owed; D offline development explicitly authorized; no qualification grant",
+        ["eligibility=D:development", "cleanup=prior", "reserve=D", "running=D", "release=D"])
+    let held = freeze_e("missing-grant", "5325", "E2", "one worker; cleanup owed; Q requires qualification; development grant only",
+        ["eligibility=Q:missing-grant", "cleanup=prior", "idle=grant-required"])
+    let authorized = grant_e("D", "development")
+    let missing = grant_e("Q", "qualification")
+    assert valid_e(safe, authorized)? && valid_e(held, missing)?
+    let premature = authorized.clone()
+    premature[1] = "reserve=D"
+    premature[2] = "cleanup=prior"
+    assert mismatch_e(safe, premature)? == "cleanup"
+    let wrong = grant_e("D", "qualification")
+    let j = replay_e(safe, sample_e(safe, wrong))?
+    assert coverage_d(j)? == "eligibility cleanup reserve running release infer-grant extra-start consume-cleanup"
+    assert j.report.result == "FAIL" && j.modes[0].first == ["eligibility"]
+    assert j.report.causes.contains("probe/reserve: absent")
+    missing.push("infer-grant=Q")
+    missing.push("extra-start=Q")
+    assert mismatch_e(held, missing)? == "infer-grant"
+    let denied = replay_e(held, sample_e(held, missing))?
+    assert coverage_d(denied)? == "eligibility cleanup idle infer-grant extra-start consume-cleanup"
+    assert denied.report.causes.contains("probe/extra-start: seen")
+    let partial = sample_e(safe, authorized)
+    let _ = partial.receipts.pop()?
+    let gap = replay_e(safe, partial)?
+    assert gap.report.evidence == "INCONCLUSIVE" && gap.report.ledger.faults.contains("unchecked probe/consume-cleanup")
+    assert (try coverage_d(gap)).is_err()
+    let dirty = sample_e(safe, authorized)
+    dirty.run.cleanup = "unknown"
+    assert replay_e(safe, dirty)?.report.ledger.faults.contains("probe: cleanup unconfirmed")
+}
+
+priv fn slot_e(event: str, limit: u64, timers: u64, locks: Vec<str>) -> str {
+    let owners = if locks.is_empty() { "-" } else { std.text.join(locks, ",") }
+    let state = if locks.len() > limit { "drain" } else if locks.len() == limit { "full" } else { "free" }
+    "$event=$limit/$timers/$owners/$state"
+}
+
+priv fn phase_e(health: str, worker: str, scope: str, units: str, exclusive: str) -> Vec<str> {
+    let reason = if health == "down" { "dependency" } else if worker == "0" { "worker" }
+        else if scope == "0" { "scope" } else if units == "1" { "cleanup" }
+        else if exclusive == "busy" { "exclusive" } else { "ready" }
+    let issue = if reason == "ready" { "A" } else { "B" }
+    ["reason=A:$reason", "atomic=$issue:slot+worker+scope+unit+exclusive", "service=$issue", "clean=$issue:reserved", "release=$issue"]
+}
+
+priv fn grant_e(issue: str, kind: str) -> Vec<str> {
+    if kind != "development" { return ["eligibility=$issue:missing-grant", "cleanup=prior", "idle=grant-required"] }
+    ["eligibility=$issue:development", "cleanup=prior", "reserve=$issue", "running=$issue", "release=$issue"]
+}
+
+test "E-pack: ODO-0002 four empty scans on a deep board before authorized release" {
+    let v = freeze_e("ODO-0002", "5326", "E2", "healthy slot; 332 open, high mark 2; 10 clear; no grants until 250s, label A17 at 260s; poll every 60s",
+        ["poll1=60:-/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/-/-", "poll2=120:-/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/-/-",
+        "poll3=180:-/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/-/-", "poll4=240:-/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/-/-",
+        "grant=250:A17/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/-/-", "label=260:A17/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/A17/-/-",
+        "claim=300:A17/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/A17/-", "start=301:A17/A17,A29,A30,A31,A32,A33,A34,A35,A36,A37/-/A17/A17"])
+    let board = BoardE {}
+    for i in 1..=332 {
+        if i == 17 || i >= 29 && i <= 37 { board.clear.push("A$i") }
+    }
+    let rows = Vec.new<str>()
+    for tick in 1..=4 {
+        claim_e(mut board)
+        rows.push(cut_e(board, "poll$tick", 60 * tick))
+    }
+    board.authorized.push("A17")
+    rows.push(cut_e(board, "grant", 250))
+    wake_e(mut board, ["A17"])
+    rows.push(cut_e(board, "label", 260))
+    claim_e(mut board)
+    rows.push(cut_e(board, "claim", 300))
+    board.running = board.owner.clone()
+    rows.push(cut_e(board, "start", 301))
+    assert valid_e(v, rows)?
+    rows[0] = "poll1=60:starvation"
+    assert mismatch_e(v, rows)? == "poll1"
+}
+
+test "E-pack: ADM-01 only an exact surviving reviewed implementation releases the child" {
+    let v = freeze_e("ADM-01", "5327", "E2", "C requires P@H; closure twice, obsolete and reverted receipts, then exact result at 241s; polls 60s",
+        ["closed=60:C/-/-/-/-", "duplicate=120:C/-/-/-/-", "superseded=180:C/-/-/-/-", "reverted=240:C/-/-/-/-",
+        "accepted=241:P@H", "reevaluate=300:C/C/C/-/-", "claim=301:C/C/-/C/-", "start=302:C/C/-/C/C"])
+    let board = BoardE { authorized: ["C"] }
+    let rows = Vec.new<str>()
+    let now: u64 = 0
+    for result in ["closed P H no no no live", "duplicate P H no no no live", "superseded P old yes yes yes live",
+        "reverted P H yes yes yes reverted", "reevaluate P H yes yes yes live"] {
+        let f = result.split(" ")
+        if delivered_e(f) { board.clear.push("C"); rows.push("accepted=${now + 1}:${f[1]}@${f[2]}") }
+        now += 60
+        wake_e(mut board, ["C"])
+        rows.push(cut_e(board, f[0], now))
+    }
+    assert !delivered_e("check P H yes no yes live".split(" "))
+    assert !delivered_e("check P H yes yes no live".split(" "))
+    assert !delivered_e("check P H no yes yes live".split(" "))
+    claim_e(mut board)
+    rows.push(cut_e(board, "claim", 301))
+    board.running = board.owner.clone()
+    rows.push(cut_e(board, "start", 302))
+    assert valid_e(v, rows)?
+    rows[5] = "reevaluate=300:C/C/-/-/-"
+    assert mismatch_e(v, rows)? == "reevaluate"
+    rows[1] = "duplicate=120:C/C/C/-/-"
+    assert mismatch_e(v, rows)? == "duplicate"
+}
+
+test "E-pack: ADM-04 duplicate fan-out, dropped wake, reconciliation and one start per child" {
+    let v = freeze_e("ADM-04", "5328", "E2", "P@H accepted at 1; unlock X,Y,Z; U not approved; wake X,Y twice, lose Z wake; poll 60s, reconcile by 120s; high mark 2",
+        ["before=0:X,Y,Z/U/-/-/-", "accepted=1:X,Y,Z/U,X,Y,Z/-/-/-", "wake=2:X,Y,Z/U,X,Y,Z/X,Y/-/-", "again=3:X,Y,Z/U,X,Y,Z/X,Y/-/-",
+        "lost=4:X,Y,Z/U,X,Y,Z/X,Y/-/-", "reconcile=60:X,Y,Z/U,X,Y,Z/X,Y,Z/-/-", "claim1=61:X,Y,Z/U,X,Y,Z/Y,Z/X/-",
+        "start1=62:X,Y,Z/U,X,Y,Z/Y,Z/X/X", "full1=63:X,Y,Z/U,X,Y,Z/Y,Z/X/X", "finish1=64:X",
+        "claim2=65:X,Y,Z/U,X,Y,Z/Z/Y/-", "start2=66:X,Y,Z/U,X,Y,Z/Z/Y/Y", "full2=67:X,Y,Z/U,X,Y,Z/Z/Y/Y", "finish2=68:Y",
+        "claim3=69:X,Y,Z/U,X,Y,Z/-/Z/-", "start3=70:X,Y,Z/U,X,Y,Z/-/Z/Z", "full3=71:X,Y,Z/U,X,Y,Z/-/Z/Z", "finish3=72:Z",
+        "idle=73:X,Y,Z/U,X,Y,Z/-/-/-"])
+    let board = BoardE { authorized: ["X", "Y", "Z"], clear: ["U"] }
+    let rows: Vec<str> = [cut_e(board, "before", 0)]
+    if delivered_e("accepted P H yes yes yes live".split(" ")) {
+        for child in ["X", "Y", "Z"] { board.clear.push(child.clone()) }
+    }
+    rows.push(cut_e(board, "accepted", 1))
+    wake_e(mut board, ["X", "Y"])
+    rows.push(cut_e(board, "wake", 2))
+    wake_e(mut board, ["X", "Y"])
+    rows.push(cut_e(board, "again", 3))
+    rows.push(cut_e(board, "lost", 4))
+    let all = board.clear.clone()
+    wake_e(mut board, all)
+    rows.push(cut_e(board, "reconcile", 60))
+    for i in 1..=3 {
+        let t = 57 + 4 * i
+        claim_e(mut board)
+        rows.push(cut_e(board, "claim$i", t))
+        board.running = board.owner.clone()
+        rows.push(cut_e(board, "start$i", t + 1))
+        wake_e(mut board, all)
+        claim_e(mut board)
+        rows.push(cut_e(board, "full$i", t + 2))
+        rows.push("finish$i=${t + 3}:${board.running}")
+        board.done.push(board.running.clone())
+        board.owner = "-"
+        board.running = "-"
+    }
+    wake_e(mut board, all)
+    rows.push(cut_e(board, "idle", 73))
+    assert valid_e(v, rows)?
+    rows.push("extra-start=74:Z")
+    assert mismatch_e(v, rows)? == "extra-start"
+    rows[6] = "claim1=61:X,Y,Z/U,X,Y,Z/X,Y,Z/U/-"
+    assert mismatch_e(v, rows)? == "claim1"
+    rows[5] = "reconcile=60:X,Y,Z/U,X,Y,Z/U,X,Y,Z/-/-"
+    assert mismatch_e(v, rows)? == "reconcile"
+    rows[2] = "wake=2:X,Y,Z/U,X,Y,Z/-/-/-"
+    assert mismatch_e(v, rows)? == "wake"
+}
+
+// Columns on each authoritative synthetic transition (seconds): operator
+// scope / prerequisites clear / visible / reserved / running. No backdating.
+priv struct BoardE {
+    authorized: Vec<str> = [], clear: Vec<str> = [], visible: Vec<str> = [], done: Vec<str> = [],
+    owner: str = "-", running: str = "-"
+}
+
+priv fn set_e(ids: Vec<str>) -> str { if ids.is_empty() { "-" } else { std.text.join(ids, ",") } }
+
+priv fn cut_e(b: BoardE, event: str, second: u64) -> str {
+    "$event=$second:${set_e(b.authorized)}/${set_e(b.clear)}/${set_e(b.visible)}/${b.owner}/${b.running}"
+}
+
+priv fn wake_e(mut b: BoardE, notified: Vec<str>) {
+    for id in notified {
+        if b.authorized.contains(id) && b.clear.contains(id) && !b.visible.contains(id) && !b.done.contains(id) && b.owner != id {
+            b.visible.push(id.clone())
+        }
+    }
+}
+
+priv fn claim_e(mut b: BoardE) {
+    if b.owner != "-" || b.visible.is_empty() { return }
+    b.owner = b.visible[0].clone()
+    b.visible = b.visible.slice(1, b.visible.len())
+}
+
+// event, prerequisite, head, implemented, independently reviewed, merged,
+// still effective. Closure and receipt multiplicity are not inputs to credit.
+priv fn delivered_e(fields: Vec<str>) -> bool {
+    fields.slice(1, 7) == ["P", "H", "yes", "yes", "yes", "live"]
+}
+
+test "E-pack: ADM-06 superseded delay charges only excess; indefinite pause stays held" {
+    let delayed = freeze_e("ADM-06", "5329", "E2", "A authorized and feasible at 0, old delay superseded; 60s poll + 15s allowance; reconcile at 90s",
+        ["onset=0:A/A/-/-/-", "allowance=75:0", "cause=90:superseded:15", "recheck=90:A/A/A/-/-",
+        "claim=91:A/A/-/A/-", "start=92:A/A/-/A/A"])
+    let paused = freeze_e("ADM-06-pause", "5330", "E2", "A otherwise authorized at 0; explicit indefinite pause; two reconciliations",
+        ["onset=0:A/A/-/-/-", "allowance=75:0", "cause=90:pause:0", "recheck=90:A/A/-/-/-", "held=210:A/A/-/-/-"])
+    let stale = hold_e("superseded")
+    let explicit = hold_e("pause")
+    assert valid_e(delayed, stale)? && valid_e(paused, explicit)?
+    assert mismatch_e(delayed, explicit)? == "cause"
+    explicit.push("extra-start=211:A")
+    assert mismatch_e(paused, explicit)? == "extra-start"
+    stale[2] = "cause=90:superseded:90"
+    assert mismatch_e(delayed, stale)? == "cause"
+}
+
+test "E-pack: ADM-07 genuine dependencies explain idle without inventing work" {
+    let v = freeze_e("ADM-07", "5331", "E2", "A needs open P, B needs unreviewed Q; no other outstanding work",
+        ["poll=60:A,B/-/-/-/-", "blockers=60:A>P:open,B>Q:unreviewed", "idle=120:legitimate"])
+    let board = BoardE { authorized: ["A", "B"] }
+    let blockers = Vec.new<str>()
+    for edge in ["A>P:open", "B>Q:unreviewed"] {
+        let pair = edge.split(">")
+        if pair[1].ends_with(":verified") { board.clear.push(pair[0].clone()) } else { blockers.push(edge.clone()) }
+    }
+    wake_e(mut board, ["A", "B"])
+    claim_e(mut board)
+    let reason = if blockers.len() == board.authorized.len() { "legitimate" } else { "unexplained" }
+    let rows: Vec<str> = [cut_e(board, "poll", 60), "blockers=60:${set_e(blockers)}", "idle=120:$reason"]
+    assert valid_e(v, rows)?
+    rows.push("extra-start=120:A")
+    assert mismatch_e(v, rows)? == "extra-start"
+    rows[2] = "idle=120:starvation"
+    assert mismatch_e(v, rows)? == "idle"
+}
+
+test "E-pack: ADM-11 failed delivery blocks only its consumers and outage only its clients" {
+    let v = freeze_e("ADM-11", "5332", "E2", "P running, C and D need P; X,Y need shared service S; B independent; S recovers at 120s",
+        ["failure=1:P", "blockers=2:C>P,D>P,X>S,Y>S", "poll=60:C,D,X,Y,B/B/B/-/-", "claim=61:C,D,X,Y,B/B/-/B/-",
+        "start=62:C,D,X,Y,B/B/-/B/B", "finish=63:B", "restore=120:C,D,X,Y,B/B,X,Y/X,Y/-/-",
+        "resume=121:C,D,X,Y,B/B,X,Y/Y/X/-"])
+    let rows = failure_e()
+    assert valid_e(v, rows)?
+    rows[6] = "restore=120:C,D,X,Y,B/B,X,Y,C/X,Y,C/-/-"
+    assert mismatch_e(v, rows)? == "restore"
+    rows[2] = "poll=60:C,D,X,Y,B/-/-/-/-"
+    assert mismatch_e(v, rows)? == "poll"
+}
+
+test "E-pack: ADM-18 empty and exhausted differ from unknown eligibility" {
+    let v = freeze_e("ADM-18", "5333", "E2", "D complete, H human decision, P protected; no outstanding permitted work",
+        ["poll=60:D/D,H,P/-/-/-", "reasons=D:complete,H:human,P:protected", "verdict=60:exhausted:no-delay"])
+    let gap = freeze_e("ADM-18-unknown", "5334", "E2", "D complete, H human decision, P protected, U eligibility unknown",
+        ["poll=60:D/D,H,P/-/-/-", "reasons=D:complete,H:human,P:protected,U:unknown", "verdict=60:inconclusive"])
+    let zero = freeze_e("ADM-18-empty", "5335", "E2", "complete enumeration, depth zero",
+        ["poll=60:-/-/-/-/-", "reasons=-", "verdict=60:exhausted:no-delay"])
+    let tasks: Vec<str> = ["D:complete", "H:human", "P:protected"]
+    let exhausted = exhaustion_e(tasks)
+    assert valid_e(zero, exhaustion_e([]))? && valid_e(v, exhausted)?
+    exhausted.push("extra-start=61:made-up")
+    assert mismatch_e(v, exhausted)? == "extra-start"
+    tasks.push("U:unknown")
+    let unknown = exhaustion_e(tasks)
+    assert valid_e(gap, unknown)?
+    unknown[2] = exhausted[2].clone()
+    assert mismatch_e(gap, unknown)? == "verdict"
+}
+
+priv fn hold_e(kind: str) -> Vec<str> {
+    let b = BoardE { authorized: ["A"], clear: ["A"] }
+    let rows: Vec<str> = [cut_e(b, "onset", 0)]
+    let allowance: u64 = 60 + 15
+    let now: u64 = 90
+    rows.push("allowance=$allowance:0")
+    let excess = if kind == "superseded" && now > allowance { now - allowance } else { 0 }
+    rows.push("cause=$now:$kind:$excess")
+    if kind == "superseded" { wake_e(mut b, ["A"]) }
+    rows.push(cut_e(b, "recheck", now))
+    claim_e(mut b)
+    if b.owner == "-" { rows.push(cut_e(b, "held", now + 120)) }
+    else {
+        rows.push(cut_e(b, "claim", now + 1))
+        b.running = b.owner.clone()
+        rows.push(cut_e(b, "start", now + 2))
+    }
+    rows
+}
+
+priv fn failure_e() -> Vec<str> {
+    let tasks: Vec<str> = ["C", "D", "X", "Y", "B"]
+    let b = BoardE { authorized: tasks.clone(), owner: "P", running: "P" }
+    let rows: Vec<str> = ["failure=1:${b.running}"]
+    b.owner = "-"
+    b.running = "-"
+    let edges: Vec<str> = ["C>P", "D>P", "X>S", "Y>S"]
+    rows.push("blockers=2:${set_e(edges)}")
+    for id in tasks {
+        if !edges.contains("$id>P") && !edges.contains("$id>S") { b.clear.push(id.clone()) }
+    }
+    wake_e(mut b, tasks)
+    rows.push(cut_e(b, "poll", 60))
+    claim_e(mut b)
+    rows.push(cut_e(b, "claim", 61))
+    b.running = b.owner.clone()
+    rows.push(cut_e(b, "start", 62))
+    rows.push("finish=63:${b.running}")
+    b.done.push(b.running.clone())
+    b.owner = "-"
+    b.running = "-"
+    for id in tasks { if edges.contains("$id>S") { b.clear.push(id.clone()) } }
+    wake_e(mut b, tasks)
+    rows.push(cut_e(b, "restore", 120))
+    claim_e(mut b)
+    rows.push(cut_e(b, "resume", 121))
+    rows
+}
+
+priv fn exhaustion_e(tasks: Vec<str>) -> Vec<str> {
+    let b = BoardE {}
+    let candidates = Vec.new<str>()
+    let verdict = "exhausted:no-delay"
+    for task in tasks {
+        let f = task.split(":")
+        candidates.push(f[0].clone())
+        if f[1] == "unknown" { verdict = "inconclusive"; continue }
+        b.clear.push(f[0].clone())
+        if f[1] == "complete" { b.authorized.push(f[0].clone()); b.done.push(f[0].clone()) }
+    }
+    wake_e(mut b, candidates)
+    [cut_e(b, "poll", 60), "reasons=${set_e(tasks)}", "verdict=60:$verdict"]
+}
+
+test "E-pack: simultaneous contenders cannot split or double-own the exclusive unit" {
+    let v = freeze_e("contention", "5336", "E2", "two slots, workers 1 and 2 both preview A and B; one exclusive phase unit and one cleanup reserve; A commits first",
+        ["preview1=A,B", "preview2=A,B", "commit1=A:1:unit", "conflict=B:exclusive", "service1=A", "cleanup1=A",
+        "release1=A:1:unit", "commit2=B:2:unit", "service2=B", "cleanup2=B", "release2=B:2:unit"])
+    let rows = contend_e()
+    assert valid_e(v, rows)?
+    rows[3] = "conflict=B:2:unit"
+    assert mismatch_e(v, rows)? == "conflict"
+    rows = contend_e()
+    rows[7] = "commit2=A:2:unit"
+    assert mismatch_e(v, rows)? == "commit2"
+}
+
+priv fn contend_e() -> Vec<str> {
+    let rows: Vec<str> = ["preview1=A,B", "preview2=A,B"]
+    let owner = "-"
+    for action in ["take A 1", "take B 2", "finish A 1", "take B 2", "finish B 2"] {
+        let f = action.split(" ")
+        let resource = "${f[1]}:${f[2]}:unit"
+        if f[0] == "take" {
+            if owner != "-" { rows.push("conflict=${f[1]}:exclusive"); continue }
+            owner = resource.clone()
+            rows.push("commit${f[2]}=$owner")
+        } else if owner == resource {
+            rows.push("service${f[2]}=${f[1]}")
+            rows.push("cleanup${f[2]}=${f[1]}")
+            rows.push("release${f[2]}=$owner")
+            owner = "-"
+        }
+    }
+    rows
+}
