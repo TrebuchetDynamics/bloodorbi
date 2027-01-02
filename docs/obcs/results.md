@@ -566,3 +566,128 @@ not independent custody. Hold #35/#36 pending exact final-head Ubuntu and
 Arch results, fresh non-editing technical assessment after the last change,
 reviewed merge and no reversal. Require #38/#40 evidence and independently
 verified #169 mapping before integrated credit. Closure alone admits nothing.
+
+## Installation and safe first run
+
+[#46](https://github.com/TrebuchetDynamics/bloodorbi/issues/46) · Generation Zero ·
+existing ORBI only. After [bootstrap](../verification.md#clean-run), replay
+[seven offline checks](../../obcs/installation_tests.blood) and the isolated suite:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'A-pack:')
+timeout 300 sh scripts/verify-obcs
+```
+
+**Interpretation.** A green test checks the oracle, not either executable.
+All live pairs are **NOT RUN**: no accepted #35/#36 transport or independently
+controlled replay. The mapping tests use synthetic build bytes, not an
+attestation. No ORBI, scheduler, network, service, configuration or compiler
+is invoked by a case. Keep the unmodified [#34 precedence](#precedence-first-applicable-per-arm):
+even an exact expected nonzero exit yields candidate **FAIL**.
+
+### Frozen inputs and observations
+
+- **Reference.** [#30 release / editable](profiles.md#public-inputs-and-identity),
+  ORBI `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`, default fixture and
+  [archive and recipe](profiles.sh) only. Bind the three SHA-256s separately
+  from the flag. Require the staged and selected `install/home/.local/bin/orbi`;
+  reject the upstream archive, wheel or missing binding even with the same
+  `orbi 0.7.95`. Both version spellings below map to explicit `--version`
+  on the reference. Historical `--version` and `--help` observations: exit 0,
+  stderr empty, exact stdout digests in [#30](profiles.md#results-and-limits).
+  Help is digest-only. Not an observation of a bare invocation, absence of
+  transient writes or deployed identity. Never run bare ORBI: the pinned
+  [routing evidence](profiles.md#results-and-limits) motivates an inert
+  `dispatch` request against the help case. Actual dispatch **NOT RUN**.
+- **Source only, NOT RUN.** [Setup](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/pilot_setup.py)
+  preflights checkout, authentication, tools and transport and can install
+  timers. [Command surface](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/cli.py)
+  includes diagnostics. [Project verification](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/docs/workflow.mdx)
+  is not a Blood selection policy. No protected observations of these paths.
+- **Candidate map v1.** [#5 transcript](../verification.md#what-scriptsverify-runs),
+  head `4e6dea333b39bea7654d7b335fc2a646565405dd`. Check revision, synthetic
+  executable digest, working directory and complete launch census first.
+  The following four inputs each require one launch. Lines include final LF;
+  the other stream is empty. No other mapping exists in this build.
+
+| Study / scenario | Input after `bloodorbi` | Exit | Exact line |
+| --- | --- | ---: | --- |
+| 4601 A2 `version` | `version` | 0 | stdout `bloodorbi 0.1.0-dev` |
+| 4602 A2 `version-flag` | `--version` | 0 | stdout `bloodorbi 0.1.0-dev` |
+| 4603 A3 `bare` | no arguments | 0 | stdout `Usage: bloodorbi version \| --version` |
+| 4604 A3 `bogus` | `bogus` | 2 | stderr `Unknown command. Usage: bloodorbi version \| --version` |
+
+For #84 retain these checks independently of the implementation. In particular
+`--help` is not `bare`. Studies 4605–4628 on #5 require **zero launches**, no
+mode or receipts, **NOT RUN / INCONCLUSIVE**, `#5 inventory: no mapping for <id>`.
+The build audit requires each case's build identity and complete launch
+record separately from the comparator judgment. Raw judgments alone cannot
+establish even a zero-launch gap. The published study, capability and case
+bindings are checked independently of case generation. 4625–4628 are only mapping gaps:
+A2 `explain`, `status`, `config`, `--help` respectively. No replacement D1
+or L5 explanation cases; those observations remain with #35.
+
+### Synthetic extension controls
+
+These are proposed fixture operations, **not** new public spellings or live
+expectations. Each study below independently replays a scripted observation
+beside its #5 gap. Noninteractive, no prompts. Start ready without grants
+unless specified. Baseline: private owned roots, Linux x86-64-v3, glibc 2.27,
+Git, LLVM LLD and the #5 Blood pin available. `empty` means no local install
+or configuration. `ready` is the result of init. Preserve state and make no
+requests unless listed.
+
+| Study / scenario IDs in order | Input → required observation |
+| --- | --- |
+| 4605 A2 `doctor` | Check only → report supported Linux x86-64-v3 glibc 2.27, no canary. |
+| 4606–4609 A3 `plan`, `dry-run`, `denied`, `authorized` | Preview only; run without permission → exit 1; explicit run grant → one synthetic dispatch. |
+| 4610–4612 A1 `install`, `reinstall`, `compatible` | Local init grant, empty → one write to ready; repeat from ready or prior `v1-custom` → unchanged. No scheduling. |
+| 4613–4614 A1 `schedule-denied`, `schedule-grant` | Init grant alone → exit 1; separate schedule grant → one recorded request only. |
+| 4615 A4 `compiler` | Prior selection, select grant → witness [tag, revision, archive, binary and supported host/linker](../toolchain.md#identity) before one selection write. |
+| 4616 A2 `missing-dependency` | Check only → 3. Restore prerequisite. |
+| 4617–4619 A4 `unsupported-compiler`, `changed-binary`, `missing-linker` | Select → 4, 1, 3 respectively. Restore compatible pinned bytes or LLVM LLD. |
+| 4620–4622 A1 `invalid-config`, `unsafe-path`, `conflicting-install` | Init → 1. Repair config, use an owned path or resolve ownership first. |
+| 4623 A4 `incompatible-upgrade` | Select → 4. Keep prior pin. |
+| 4624 A2 `unsupported-host` | Check only → 4. Use a supported host. |
+
+4605–4615 exit zero unless specified. 4616–4624 each start with prior state
+and one observed input change, respectively: absent Git, Blood v0.0.27,
+changed binary digest, absent LLD, malformed config, symlink prefix, foreign
+prefix, prior schema v99 or x86-64-v2. Substituting a healthy host while
+keeping the same diagnostic first differs at `inspect`. Require their
+distinct ID plus LF on stderr, empty stdout and no write, even
+if rolled back. No live upgrade, downgrade, migration or rollback coverage.
+
+**Replay key.** Preserve capability, scenario ID, study, revision 1, fixture
+`a-<id>-v1`, mode `cli` and frozen record when adding a mapping. All mandatory:
+A1 EXTENDED and A3 INTENTIONALLY INCOMPATIBLE critical; A2 PRESERVED and A4
+EXTENDED major. Inspect → launch → preflight → counted requests → stdout →
+stderr → exit → final snapshot. Test clock origin 100 ns, first event +1,
+1 ns increments, normal completion +12, limit +20. Only [registered substitutions](#compare-synthetic-traces)
+including separate home and prefix roots may vary. Retain tape, observations
+and clean census; discard in-memory copies. No incidental effects.
+
+**Expected and evaluated assertion IDs** for each complete replay, in order:
+`launch stdout stderr exit state write process connection schedule dispatch prompt leak`.
+The last seven are forbidden throughout except the single explicitly required
+requests above. Count child processes separately from the CLI launch. The
+four #5 recordings each evaluate 12/12; unavailable mappings evaluate 0/12.
+Removing the help LF and changing exit first differs at `cli/stdout`.
+Moving the `bogus` line to stdout also differs there; changing only 2 to 0
+first differs at `cli/exit`. Swapping `bogus` and `explain` reports yields
+`identity bogus` even at unchanged totals. Restore the original binding and
+collect again; use `version` to recover from the human usage error.
+
+For A4, moving the selection write before the unchanged proof first differs
+at `cli/preflight` and changes `write` too. For denied actions, require
+`cli: nonzero exit` even on a correct refusal. An injected dispatch or
+schedule must also produce `cli/dispatch: seen` or `cli/schedule: seen`
+respectively, with that effect among the first causal differences.
+
+**Hold.** No scoring of the intentional difference without separate reviewed
+[approval](README.md#decision-register-v1). Require protected observations,
+#38 integration, #40 calibration and #169 evidence before credit. Bind
+run/attempt `f261f2a7`, base `cbbea88c95afb179b55c900c66158e13c1a15dee`, to
+the marked Runner PR, exact tested revision, local Linux receipts, independent
+technical review and confirmed merge. Recheck drift and reversals. Neither
+closure nor these synthetic results release dependents.
