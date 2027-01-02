@@ -42,9 +42,9 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 112 native tests passed (eight reader, six registry, 15 result ledger,
+findings, 132 native tests passed (eight reader, six registry, 15 result ledger,
 eight BEQP, 23 causal trace, 15 fixture, 14 [F3 retention](obcs/results.md#retention-and-interruption),
-15 [measurement](research/measurement-format.md),
+15 [measurement](research/measurement-format.md), 20 [benchmark integrity](research/benchmark-integrity.md),
 five [sensitivity controls](obcs/results.md#calibrate-the-observer),
 three [H3 integrity cases](obcs/results.md#detect-weakened-verification);
 none skipped or refused), deliberate process refusals for a missing prior,
@@ -79,6 +79,9 @@ To run only the native suite vectors after bootstrap:
 For the 15 measurement tests alone, including the three fixed JSON inputs,
 run the [exact-byte replay and digest check](research/measurement-format.md#replay-the-chain).
 These are pre-suite contract checks, not BO10X results.
+For the separate 20 benchmark integrity checks, follow the
+[per-key and assertion replay](research/benchmark-integrity.md#replay). The
+weakened copy there must fail the raw ownership control.
 
 ## Replay engine observations
 
