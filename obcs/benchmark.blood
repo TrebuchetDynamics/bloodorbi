@@ -1,0 +1,272 @@
+namespace bloodorbi.obcs
+
+// Keep v1 diagnostics in input order. A point is eligible for independent
+// comparison only; neither an accepted record nor a complete batch is proof.
+priv struct Decision { key: MeasurementKey, reason: str, point: Option<Reading> }
+priv struct Cohort { campaign: Campaign, audit: SampleAudit, decisions: Vec<Decision>, unique: u64, complete: bool }
+
+priv fn point_gap(c: Campaign, s: Reading) -> str {
+    if c.candidate.profile == "self-hosted" { return "unsupported-runtime" }
+    if c.workload.id == "W15" && !c.capabilities.split(" ").contains("N4") { return "missing-N4" }
+    if s.outcome != "completed" { return s.outcome.clone() }
+    if c.endpoint == "BO10X-RETRIEVAL-001" {
+        if c.workload.id == "W17" { return "forbidden-retrieval" }
+        if s.value != s.elapsed_ns { return "duration" }
+    }
+    if s.state != "observed" { return s.state.clone() }
+    "eligible"
+}
+
+// v1 supplies authority and predecessor linkage, not permission to replace
+// observation evidence. The only supported amendment is a clock correction.
+priv fn amendment_gap(prior: Reading, next: Reading) -> str {
+    if prior.outcome != next.outcome { return "changed-outcome" }
+    let allowed = prior.clone()
+    allowed.revision = next.revision.clone()
+    allowed.correction = next.correction.clone()
+    allowed.elapsed_ns = next.elapsed_ns.clone()
+    if prior.unit == "elapsed_ns" && prior.value == prior.elapsed_ns { allowed.value = next.elapsed_ns.clone() }
+    if std.json.encode(allowed) != std.json.encode(next) { return "changed-evidence" }
+    if next.correction.len() != 1 || next.correction[0].reason != "timing" { return "unsupported-correction" }
+    ""
+}
+
+// Use only an externally frozen read_campaign result. Reinspect even rows
+// refused by the ordered audit: its accepted prefix can hide a competing
+// original, or a different result for a selection owned by another attempt.
+priv fn adjudicate(c: Campaign, freeze: str, inputs: [Submission]) -> Cohort fails { Invalid } {
+    if sha(std.json.encode(c)) != freeze { fail problem("freeze") }
+    let audit = audit_samples(c, inputs)?
+    let revisions = Map.new<str, str>()
+    let latest = Map.new<str, u64>()
+    let disputed = Map.new<str, str>()
+    let owners = Map.new<str, str>()
+    let results = Map.new<str, str>()
+    let disagreements = Set.new<str>()
+    let trials = Map.new<str, str>()
+    let decisions = Vec.new<Decision>()
+    for i in 0..inputs.len {
+        let input = inputs[i]
+        let reason = audit.rows[i].reason.clone()
+        let key = std.json.encode(input.expected)
+        let point: Option<Reading> = .None
+        if (try read_sample(c, input.expected, input.bytes)) is .Ok(s) {
+            let revision = "$key:${s.revision}"
+            if revisions.lookup(revision) is .Some(digest) && digest != audit.rows[i].digest {
+                disputed.insert(key.clone(), "conflict")
+            }
+            revisions.insert(revision, audit.rows[i].digest.clone())
+            for t in s.trials {
+                let receipt = "$key:${t.receipt}"
+                if trials.lookup(receipt) is .Some(size) && size != t.size { disputed.insert(key.clone(), "size-receipt") }
+                trials.insert(receipt, t.size.clone())
+            }
+            for e in s.events {
+                let id = "${e.decision}:${e.item}"
+                // Even a refused rewrap can dispute a classification. It
+                // cannot acquire ownership of any part of its submission.
+                if results.lookup(id) is .Some(old) && old != e.result { let _ = disagreements.insert(id.clone()) }
+                results.insert(id.clone(), e.result.clone())
+                if reason == "accepted" && owners.lookup(id) is .Some(owner) && owner != key { reason = "receipt" }
+            }
+            if reason == "accepted" {
+                if latest.lookup(key) is .Some(index) && decisions[index].point is .Some(prior) && !disputed.contains(key) {
+                    let gap = amendment_gap(prior, s)
+                    if !gap.is_empty() { disputed.insert(key.clone(), gap) }
+                }
+                if !disputed.contains(key) {
+                    for e in s.events { owners.insert("${e.decision}:${e.item}", key.clone()) }
+                }
+                latest.insert(key, i)
+                reason = point_gap(c, s)
+                point = .Some(s.clone())
+            }
+        }
+        decisions.push(Decision { key: input.expected.clone(), reason, point })
+    }
+    for id in disagreements.items_view() {
+        if owners.lookup(id) is .Some(owner) { disputed.insert(owner, "selection-conflict") }
+    }
+    let unique: u64 = 0
+    let complete = !decisions.is_empty()
+    for i in 0..decisions.len() {
+        let key = std.json.encode(decisions[i].key)
+        if disputed.lookup(key) is .Some(gap) { decisions[i].reason = gap.clone() }
+        else if decisions[i].point.is_some() && latest.lookup(key) is .Some(last) && last != i {
+            decisions[i].reason = "superseded"
+        }
+        if decisions[i].reason == "eligible" { unique += 1 }
+        else {
+            decisions[i].point = .None
+            if decisions[i].reason != "superseded" && decisions[i].reason != "duplicate" { complete = false }
+        }
+    }
+    Cohort { campaign: c.clone(), audit, decisions, unique, complete }
+}
+
+// Separate channels. Totals is the untrusted summary. Witness is a sealed
+// observer capture, never a candidate-provided verdict or expected answer.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Totals { schema: str, key: MeasurementKey, passed: str, operations: str, failures: str, retained: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct CheckTrace { case_id: str, mode: str, assertion: str, after: str, state: str, effects: Vec<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Witness {
+    schema: str, key: MeasurementKey, record: str, unit: str, value: str, elapsed_ns: str, exposure: str,
+    environment: str, workload: str, sampling: str, price: str, operations: Vec<str>, checks: Vec<CheckTrace>,
+    failures: Vec<str>, retained: Vec<str>, complete: bool
+}
+
+priv struct Checked { id: str, expected: Assertion, trace: Option<u64>, result: str }
+priv struct Yield {
+    key: MeasurementKey, record: str, rows: Vec<Checked> = [], gaps: Vec<str> = [], valid: bool = false,
+    expected: u64 = 0, evaluated: u64 = 0, passed: u64 = 0, failed: u64 = 0, skipped: u64 = 0,
+    refused: u64 = 0, blocked: u64 = 0, missing: u64 = 0, duplicate: u64 = 0, invalid: u64 = 0,
+    operations: u64 = 0, effect_entries: u64 = 0, effects: u64 = 0, failures: u64 = 0, retained: u64 = 0
+}
+
+priv fn check_effect(a: Assertion, t: CheckTrace) -> str {
+    if t.after != a.after { return "invalid" }
+    if t.state != "executed" {
+        if !t.effects.is_empty() { return "invalid" }
+        return match t.state { "skipped" | "refused" | "blocked" => t.state.clone(), _ => "invalid" }
+    }
+    let matches = if a.predicate == "once" { t.effects.len() == 1 && t.effects[0] == a.effect }
+        else { t.effects.is_empty() }
+    if matches { "pass" } else { "fail" }
+}
+
+// Independent floor for the local offline contract. A digest alone cannot
+// establish that the inventory was complete when it was frozen.
+priv fn check_obligations(c: Campaign, sc: Scenario) fails { Invalid } {
+    let cap = sc.capability
+    let fixture = "offline-${c.workload.seed}"
+    if sc.fixture != fixture || sha(fixture) != c.workload.manifest || sc.id != "local-$cap" { fail problem("obligation") }
+    let required = Map.new<str, str>()
+    required.insert("answer", "answer-${c.workload.seed}")
+    required.insert("hidden", "write")
+    if cap == "N4" { required.insert("render", "render"); required.insert("saved", "saved") }
+    if cap == "K3" { for id in ["inventory", "trace", "recovery"] { required.insert(id.clone(), id.clone()) } }
+    if cap == "H2" && c.unit == "per_100_selections" {
+        for i in 1..=22 { required.insert("output-$i", "line-$i") }
+        required.insert("crash", "signal")
+    }
+    for mode in sc.modes {
+        if mode.id != "offline" { continue }
+        for a in mode.assertions {
+            if required.remove(a.id) is .Some(effect) {
+                let predicate = if a.id == "hidden" { "never" } else { "once" }
+                if a.after != "probe-$cap" || a.effect != effect || a.predicate != predicate { fail problem("obligation") }
+            }
+        }
+    }
+    if required.len() != 0 { fail problem("obligation") }
+}
+
+// The manifest, not the stream, enumerates mandatory IDs. Extras and
+// retransmissions are counted separately, never as additional evaluations.
+priv fn reconcile(spec: Manifest, c: Campaign, w: Witness, mut y: Yield) fails { Invalid } {
+    let caps = c.capabilities.split(" ")
+    let seen = Set.new<str>()
+    let actions = Vec.new<str>()
+    let executed = Set.new<str>()
+    let repeated = Set.new<str>()
+    for op in w.operations {
+        if !executed.insert(op.clone()) { let _ = repeated.insert(op.clone()) }
+    }
+    let traces = Map.new<str, u64>()
+    let conflicts = Set.new<str>()
+    for i in 0..w.checks.len() {
+        let t = w.checks[i]
+        y.effect_entries += t.effects.len()
+        if !token(t.case_id) || !token(t.mode) || !token(t.assertion) { y.invalid += 1; continue }
+        let id = "${t.case_id}/${t.mode}/${t.assertion}"
+        if traces.lookup(id) is .Some(prior) {
+            y.duplicate += 1
+            if std.json.encode(w.checks[prior]) != std.json.encode(t) { let _ = conflicts.insert(id.clone()) }
+        }
+        else { traces.insert(id, i) }
+    }
+    for sc in spec.cases {
+        if !caps.contains(sc.capability) { fail problem("capability") }
+        let _ = seen.insert(sc.capability.clone())
+        // This pre-suite contract accepts required, resolved cases only.
+        // Optional or unsupported work cannot fill a mandatory capability.
+        if !sc.escape_velocity { fail problem("mandatory") }
+        if "DEFERRED UNSUPPORTED UNRESOLVED".split(" ").contains(sc.classification) { fail problem("classification") }
+        if !sc.exclusions.is_empty() { fail problem("exclusion") }
+        check_obligations(c, sc)?
+        for mode in sc.modes {
+            let scope = "${sc.id}/${mode.id}"
+            for action in sc.actions { actions.push("$scope/$action") }
+            for a in mode.assertions {
+                let id = "$scope/${a.id}"
+                let trigger = "$scope/${a.after}"
+                let trace = traces.remove(id)
+                let result = match trace {
+                    .Some(_) if conflicts.contains(id) => "invalid",
+                    .Some(i) if w.checks[i].state == "executed" && (!executed.contains(trigger) || repeated.contains(trigger)) => "invalid",
+                    .Some(i) => check_effect(a, w.checks[i]),
+                    .None => "missing"
+                }
+                if trace is .Some(i) && (result == "pass" || result == "fail") { y.effects += w.checks[i].effects.len() }
+                match result {
+                    "pass" => y.passed += 1,
+                    "fail" => y.failed += 1,
+                    "skipped" => y.skipped += 1,
+                    "refused" => y.refused += 1,
+                    "blocked" => y.blocked += 1,
+                    "missing" => y.missing += 1,
+                    _ => y.invalid += 1
+                }
+                y.rows.push(Checked { id, expected: a.clone(), trace, result })
+            }
+        }
+    }
+    for cap in caps { if !seen.contains(cap) { fail problem("capability") } }
+    y.invalid += traces.len()
+    y.expected = y.rows.len()
+    y.evaluated = y.passed + y.failed
+    if actions != w.operations { y.gaps.push("workload") }
+}
+
+priv fn evaluate(batch: Cohort, ordinal: u64, manifest: [u8], observed: [u8], reported: [u8]) -> Yield fails { Invalid } {
+    if ordinal >= batch.decisions.len() { fail problem("ordinal") }
+    let decision = batch.decisions[ordinal]
+    let .Some(s) = decision.point else { fail problem(decision.reason) }
+    let c = batch.campaign
+    let spec = read_spec(manifest)?
+    if sha(manifest) != c.assertion { fail problem("assertion") }
+    let w = measurement<Witness>(observed)?
+    let claim = measurement<Totals>(reported)?
+    if w.schema != "witness-v1" || claim.schema != "totals-v1" { fail problem("schema") }
+    if w.key != s.key || claim.key != s.key || w.record != batch.audit.rows[ordinal].digest { fail problem("identity") }
+    let env = if s.key.arm == "candidate" { c.candidate.clone() } else { c.reference.clone() }
+    if w.environment != sha(std.json.encode(env)) { fail problem("environment") }
+    if w.workload != sha(std.json.encode(c.workload)) { fail problem("workload") }
+    if w.sampling != c.sampling { fail problem("sampling") }
+    if !w.complete { fail problem("incomplete-trace") }
+    if !unsigned(claim.operations) || !unsigned(claim.passed) || !unsigned(claim.failures) || !unsigned(claim.retained) {
+        fail problem("count")
+    }
+    let y = Yield { key: s.key.clone(), record: w.record.clone(), operations: w.operations.len(),
+        failures: w.failures.len(), retained: w.retained.len() }
+    reconcile(spec, c, w, mut y)?
+    if w.unit != s.unit || w.value != s.value || w.elapsed_ns != s.elapsed_ns || w.exposure != s.exposure {
+        y.gaps.push("measurement")
+    }
+    if c.unit == "usd_micros" && w.price != c.price { y.gaps.push("unknown-price") }
+    if claim.passed != "${y.passed}" { y.gaps.push("reported-passes") }
+    if claim.operations != "${y.operations}" { y.gaps.push("operation-count") }
+    if claim.failures != "${y.failures}" { y.gaps.push("failure-count") }
+    if claim.retained != "${y.retained}" { y.gaps.push("retained-count") }
+    if y.failures != 0 { y.gaps.push("infrastructure") }
+    if y.retained != 0 { y.gaps.push("cleanup") }
+    y.valid = y.expected != 0 && y.expected == y.passed && y.duplicate == 0 && y.invalid == 0 && y.gaps.is_empty()
+    y
+}
