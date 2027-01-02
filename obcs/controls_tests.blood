@@ -207,6 +207,11 @@ priv fn witnessed_steps(w: Expect, events: Vec<Step>) -> bool {
 }
 
 priv fn check_arm(w: Expect, arm: Judgment, role: str) -> str {
+    inspect_arm(w, arm, role, false)
+}
+
+// H3 varies only the crash terminal predicate, never the other checks.
+priv fn inspect_arm(w: Expect, arm: Judgment, role: str, refactor_crash: bool) -> str {
     let report = arm.report.clone()
     let key = w.vector.key.clone()
     let ledger = report.ledger.clone()
@@ -229,7 +234,9 @@ priv fn check_arm(w: Expect, arm: Judgment, role: str) -> str {
     let run = report.completion.modes[0].clone()
     if run.binding != ledger.binding || run.scope != ledger.scope || run.mode != "probe" || !run.trace ||
         run.cleanup != "clean" { return "capture $key" }
-    if run.status != w.status || run.code != w.code || run.elapsed_ns != w.elapsed_ns ||
+    let terminal = if refactor_crash { run.status == "signal" && run.code == "9" }
+        else { run.status == w.status && run.code == w.code }
+    if !terminal || run.elapsed_ns != w.elapsed_ns ||
         run.command != "simulate" || !run.incidental.is_empty() { return "execution $key" }
     if arm.modes.len() != 1 || arm.modes[0].mode != "probe" || !arm.modes[0].invalid.is_empty() ||
         !witnessed_steps(w, arm.modes[0].normalized) { return "witness $key" }
@@ -396,8 +403,13 @@ test "controls: a second operation alone does not prove a duplicate" {
 
 // Even an expected refusal needs two distinct judgments. Match the raw
 // frames against the inputs actually delivered, not the decoded summary.
-priv fn exchange_arm(l: Ledger, role: str, frames: Vec<str>) -> str {
+priv fn exchange_arm(arm: Judgment, role: str, frames: Vec<str>) -> str {
+    let l = arm.report.ledger.clone()
     if l.binding != slot("exchange", role) || l.scope != probe("exchange").spec.scope { return "$role binding" }
+    let modes = arm.report.completion.modes.clone()
+    if modes.len() != 1 || modes[0].binding != l.binding || modes[0].scope != l.scope || modes[0].mode != "probe" {
+        return "$role completion"
+    }
     if frames.len() != 2 || l.originals.len() != 2 { return "$role frames" }
     for i in 0..2 {
         if l.originals[i].truncated || l.originals[i].sequence != "${i + 1}" ||
@@ -407,8 +419,8 @@ priv fn exchange_arm(l: Ledger, role: str, frames: Vec<str>) -> str {
 }
 
 priv fn exchange_evidence(pair: Comparison, left: Sample, right: Sample) -> str {
-    let a = exchange_arm(pair.reference.report.ledger, "reference", left.receipts)
-    let b = exchange_arm(pair.candidate.report.ledger, "candidate", right.receipts)
+    let a = exchange_arm(pair.reference, "reference", left.receipts)
+    let b = exchange_arm(pair.candidate, "candidate", right.receipts)
     if pair.reference.report.ledger.binding == slot("exchange", "reference") &&
         pair.candidate.report.ledger.binding == slot("exchange", "reference") {
         return "missing candidate; duplicate reference"
@@ -444,6 +456,12 @@ test "controls: exchanged receipts are not interchangeable evidence" {
     let stale = pair.clone()
     stale.candidate.report.ledger.originals = pair.reference.report.ledger.originals.clone()
     assert exchange_evidence(stale, left, right) == "candidate frames"
+    let wrong = pair.clone()
+    wrong.candidate.report.completion.modes[0].binding = slot("exchange", "reference")
+    assert exchange_evidence(wrong, left, right) == "candidate completion"
+    let crossed = pair.clone()
+    crossed.reference.report.completion.modes[0].binding = slot("exchange", "candidate")
+    assert exchange_evidence(crossed, left, right) == "reference completion"
     assert !pair.compared
     for arm in [pair.reference.clone(), pair.candidate.clone()] {
         assert arm.report.result == "ERROR" && arm.report.evidence == "INCONCLUSIVE"

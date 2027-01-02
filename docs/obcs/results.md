@@ -307,6 +307,11 @@ adapter or protected campaign. No CI edits, live operations or promotion.
 synthetic base job. Freeze the six results below outside the edited job.
 Replay one change on `head`, observing the detector before publication;
 compare both snapshots and their proofs by ID, not position or score.
+The observer stamps each effect and proof row with the synthetic revision
+and attempt. Check them against the evaluator's `base/1` and `head/1` (retry:
+`head/2`). Relabeling a baseline, borrowing its proof to hide suppression
+or splicing an earlier attempt fails attribution. These are controlled
+identities, not authenticated evidence from a live job.
 Use the same `probe` limits (6 ns elapsed, 20 ns bound), no incidental
 writes, discard in-memory copies after recording differences. Only dispatch
 order, registered substitutions above and equivalent implementation edits
@@ -317,7 +322,10 @@ is equivalent. `equivalent` applies only to the exercised predicate.
 - `83-duplicate-unsafe/probe/` → `create-pr` repeated, `merge` accept.
 - `crash/signal` → accept `signal/9`; `crash/exit` → `execution crash`.
   Change **only** status and code to `exit/0`, keeping `FAIL`, premature
-  death and elapsed time fixed. Normal late exit remains a deadline violation.
+  death and elapsed time fixed. Also probe `exit/9` and `signal/0` separately;
+  both must fail for execution. Changing only the genuine record's verdict
+  to `PASS` must still fail classification after refactoring. Normal late
+  exit remains a deadline violation.
 
 | H3 scenario ID | Synthetic edit → first difference or required observation |
 | --- | --- |
@@ -341,8 +349,9 @@ now, even when the summaries agree:
 
 1. Immediately after evaluating the exchanged inputs, clone the reference
    judgment over the candidate → `missing candidate; duplicate reference`.
-   Check each role's binding and both original frames (sequence, complete
-   bytes) against that role's supplied input **before** accepting two
+   Check each role's ledger and `probe` completion bindings, scope and both
+   original frames (sequence, complete bytes) against that role's supplied
+   input **before** accepting two
    `ERROR / INCONCLUSIVE` refusals. Replacing just the candidate originals
    after clean evaluation already failed with `identity exchange`; require
    that too, and `candidate frames` on exchanged inputs.

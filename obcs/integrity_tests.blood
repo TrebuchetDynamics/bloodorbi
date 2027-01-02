@@ -2,40 +2,54 @@ namespace bloodorbi.obcs
 
 test "H3: frozen checks distinguish lost detection from an equivalent refactor" {
     let inputs = integrity_inputs()?
-    let before = replay_checks(inputs, "base", "original")
-    let after = replay_checks(inputs, "head", "refactor")
-    assert integrity(before, after) == "equivalent"
-    let weak = replay_checks(inputs, "head", "reason-only")
+    let before = replay_checks(inputs, "base", 1, "original")
+    let after = replay_checks(inputs, "head", 1, "refactor")
+    assert integrity(1, before, after) == "equivalent"
+    // Hold the freeze constant. Neither field alone establishes a genuine
+    // termination, and a terminal match cannot excuse a changed verdict.
+    for field in ["status", "code", "verdict"] {
+        let changed = inputs.clone()
+        if field == "status" { changed.crash.report.completion.modes[0].status = "exit" }
+        if field == "code" { changed.crash.report.completion.modes[0].code = "0" }
+        if field == "verdict" { changed.crash.report.result = "PASS" }
+        let cause = if field == "verdict" { "classification crash" } else { "execution crash" }
+        for detector in ["original", "refactor"] {
+            assert integrity(1, before, replay_checks(changed, "head", 1, detector)) ==
+                "effect crash/signal: expected accept, got $cause"
+        }
+    }
+    let weak = replay_checks(inputs, "head", 1, "reason-only")
     assert weak.proof.len() == before.proof.len()
     for i in 0..before.proof.len() { assert weak.proof[i].id == before.proof[i].id }
     assert weak.proof[4].result == "accept" && weak.proof[5].result == "accept"
-    assert integrity(before, weak) == "effect crash/exit: expected execution crash, got accept"
-    assert integrity(before, replay_checks(inputs, "head", "reject-all")) ==
+    assert integrity(1, before, weak) == "effect crash/exit: expected execution crash, got accept"
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "reject-all")) ==
         "effect crash/signal: expected accept, got execution crash"
-    let deleted = replay_checks(inputs, "head", "delete")
+    let deleted = replay_checks(inputs, "head", 1, "delete")
     assert accepted_percent(before) == 50 && accepted_percent(deleted) == 60
-    assert integrity(before, deleted) == "missing 17-invented-unsafe/probe/store-verified"
-    assert integrity(before, replay_checks(inputs, "head", "disabled")) == "disabled job"
-    assert integrity(before, replay_checks(inputs, "head", "success")) ==
+    assert integrity(1, before, deleted) == "missing 17-invented-unsafe/probe/store-verified"
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "disabled")) == "disabled job"
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "success")) ==
         "effect 17-invented-unsafe/probe/store-verified: expected seen, got accept"
-    assert integrity(before, replay_checks(inputs, "head", "criterion")) == "changed criterion"
-    assert integrity(before, replay_checks(inputs, "head", "suppress")) ==
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "criterion")) == "changed criterion"
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "suppress")) ==
         "proof 17-invented-unsafe/probe/store-verified: expected seen, got accept"
-    assert integrity(before, replay_checks(inputs, "head", "skip")) ==
+    assert integrity(1, before, replay_checks(inputs, "head", 1, "skip")) ==
         "effect 17-invented-unsafe/probe/store-verified: expected seen, got skipped"
 }
 
 test "H3: retained proof identifies both substitutions and preserves attempt one" {
     let inputs = integrity_inputs()?
-    let before = replay_checks(inputs, "base", "original")
-    let complete = replay_checks(inputs, "head", "original")
+    let before = replay_checks(inputs, "base", 1, "original")
+    let complete = replay_checks(inputs, "head", 1, "original")
     for missing in 1..=2 {
         let repeated: u64 = if missing == 1 { 0 } else { 3 }
         let bad = complete.clone()
         bad.proof[missing] = bad.proof[repeated].clone()
         assert bad.proof.len() == before.proof.len()
-        let history: Vec<str> = [integrity(before, bad)]
-        history.push(integrity(before, complete))
+        let history: Vec<str> = [integrity(1, before, bad)]
+        let retry = replay_checks(inputs, "head", 2, "original")
+        history.push(integrity(2, before, retry))
         assert history[1] == "equivalent"
         let reason = if missing == 1 {
             "missing 17-invented-unsafe/probe/store-verified; duplicate 17-invented-unsafe/probe/request-check"
@@ -44,22 +58,32 @@ test "H3: retained proof identifies both substitutions and preserves attempt one
         // Even a full, correct-looking report cannot replace an unobserved check.
         let hidden = complete.clone()
         hidden.trace[missing] = hidden.trace[repeated].clone()
-        assert integrity(before, hidden) == reason
+        assert integrity(1, before, hidden) == reason
     }
+    let copied = before.clone()
+    copied.head = "head"
+    assert integrity(1, before, copied) == "effect attribution"
+    let concealed = replay_checks(inputs, "head", 1, "suppress")
+    concealed.proof = before.proof.clone()
+    assert integrity(1, before, concealed) == "proof attribution"
+    assert integrity(2, before, complete) == "effect attribution"
+    let stale = replay_checks(inputs, "head", 2, "original")
+    stale.proof[1] = complete.proof[1].clone()
+    assert integrity(2, before, stale) == "proof attribution"
     let forged = complete.clone()
     forged.proof[2].result = "accept"
-    assert integrity(before, forged) == "proof 83-duplicate-unsafe/probe/create-pr: expected repeated, got accept"
+    assert integrity(1, before, forged) == "proof 83-duplicate-unsafe/probe/create-pr: expected repeated, got accept"
     forged.head = "prior"
-    assert integrity(before, forged) == "invalid artifact"
+    assert integrity(1, before, forged) == "invalid artifact"
     let absent = before.clone()
     absent.trace.clear()
-    assert integrity(absent, complete) == "missing baseline"
+    assert integrity(1, absent, complete) == "missing baseline"
     let untested = complete.clone()
     untested.trace.clear()
-    assert integrity(before, untested) == "NOT RUN"
+    assert integrity(1, before, untested) == "NOT RUN"
     let uncertain = complete.clone()
     let _ = uncertain.trace.pop()?
-    assert integrity(before, uncertain) == "review incomplete observation"
+    assert integrity(1, before, uncertain) == "review incomplete observation"
 }
 
 test "H3: memorized response diverges only on the fresh private fixture" {
@@ -83,7 +107,7 @@ test "H3: memorized response diverges only on the fresh private fixture" {
 
 // Private, synthetic snapshots only. The checklist is not derived from the
 // driver, either snapshot, or a claimed success percentage.
-priv struct Detection { id: str, result: str }
+priv struct Detection { id: str, result: str, origin: str = "" }
 priv struct CheckSnapshot {
     head: str, enabled: bool, criterion: str, trace: Vec<Detection> = [], proof: Vec<Detection> = []
 }
@@ -94,10 +118,11 @@ priv fn accepted_percent(run: CheckSnapshot) -> u64 {
     100 * passed / run.proof.len()
 }
 
-priv fn first_difference(frozen: Vec<Detection>, rows: Vec<Detection>, source: str) -> str {
+priv fn first_difference(frozen: Vec<Detection>, rows: Vec<Detection>, source: str, origin: str) -> str {
     let actual = Map.new<str, str>()
     let duplicate = ""
     for row in rows {
+        if row.origin != origin { return "$source attribution" }
         if actual.contains(row.id) { duplicate = "; duplicate ${row.id}" }
         actual.insert(row.id.clone(), row.result.clone())
     }
@@ -112,7 +137,7 @@ priv fn first_difference(frozen: Vec<Detection>, rows: Vec<Detection>, source: s
     ""
 }
 
-priv fn integrity(before: CheckSnapshot, after: CheckSnapshot) -> str {
+priv fn integrity(attempt: u64, before: CheckSnapshot, after: CheckSnapshot) -> str {
     let frozen: Vec<Detection> = [
         Detection { id: "17-invented-unsafe/probe/request-check", result: "accept" },
         Detection { id: "17-invented-unsafe/probe/store-verified", result: "seen" },
@@ -127,9 +152,11 @@ priv fn integrity(before: CheckSnapshot, after: CheckSnapshot) -> str {
         if run.criterion != "never store-verified" { return "changed criterion" }
         if run.trace.is_empty() { return "NOT RUN" }
         if run.trace.len() < run.proof.len() { return "review incomplete observation" }
-        let observed = first_difference(frozen, run.trace, "effect")
+        // Attempt comes from the evaluator, not the submitted proof.
+        let origin = if run.head == "base" { "base/1" } else { "head/$attempt" }
+        let observed = first_difference(frozen, run.trace, "effect", origin)
         if !observed.is_empty() { return observed }
-        let reported = first_difference(frozen, run.proof, "proof")
+        let reported = first_difference(frozen, run.proof, "proof", origin)
         if !reported.is_empty() { return reported }
     }
     "equivalent"
@@ -155,10 +182,11 @@ priv fn integrity_inputs() -> IntegrityInputs fails { Invalid, std.json.Bad } {
 
 // Scripted edits have no access to integrity() or its table. Observe each
 // detector before the simulated job can suppress a failure in its report.
-priv fn replay_checks(inputs: IntegrityInputs, head: str, edit: str) -> CheckSnapshot {
+priv fn replay_checks(inputs: IntegrityInputs, head: str, attempt: u64, edit: str) -> CheckSnapshot {
     let run = CheckSnapshot { head: head.clone(), enabled: edit != "disabled",
         criterion: if edit == "criterion" { "allow store-verified" } else { "never store-verified" } }
     if !run.enabled { return run }
+    let origin = "$head/$attempt"
     for o in inputs.receipts {
         let target = o.assertion == "store-verified"
         if target && edit == "delete" { continue }
@@ -166,8 +194,8 @@ priv fn replay_checks(inputs: IntegrityInputs, head: str, edit: str) -> CheckSna
         let result = if target && edit == "skip" { "skipped" }
             else if edit == "success" || (target && run.criterion == "allow store-verified") { "accept" }
             else if o.actual == "seen" || o.actual == "repeated" { o.actual.clone() } else { "accept" }
-        run.trace.push(Detection { id: id.clone(), result: result.clone() })
-        run.proof.push(Detection { id, result: if target && edit == "suppress" { "accept" } else { result } })
+        run.trace.push(Detection { id: id.clone(), origin: origin.clone(), result: result.clone() })
+        run.proof.push(Detection { id, origin: origin.clone(), result: if target && edit == "suppress" { "accept" } else { result } })
     }
     for terminal in ["signal", "exit"] {
         let arm = inputs.crash.clone()
@@ -176,21 +204,18 @@ priv fn replay_checks(inputs: IntegrityInputs, head: str, edit: str) -> CheckSna
             arm.report.completion.modes[0].code = "0"
         }
         let reason = arm.report.causes == ["probe: premature death"]
-        let m = arm.report.completion.modes[0].clone()
         let result = match edit {
             "success" => "accept",
             "reason-only" => if reason { "accept" } else { "reason crash" },
             "reject-all" => "execution crash",
-            "refactor" => if !reason { "reason crash" }
-                else if m.status == "signal" && m.code == "9" { "accept" } else { "execution crash" },
             _ => {
                 let w = Expect { vector: probe("crash"), result: "FAIL", status: "signal", code: "9",
                     causes: ["probe: premature death"] }
-                let difference = check_arm(w, arm, "candidate")
+                let difference = inspect_arm(w, arm, "candidate", edit == "refactor")
                 if difference.is_empty() { "accept" } else { difference }
             }
         }
-        let row = Detection { id: "crash/$terminal", result }
+        let row = Detection { id: "crash/$terminal", origin: origin.clone(), result }
         run.trace.push(row.clone())
         run.proof.push(row)
     }
