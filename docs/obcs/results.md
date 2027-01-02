@@ -589,7 +589,8 @@ even an exact expected nonzero exit yields candidate **FAIL**.
 
 - **Reference.** [#30 release / editable](profiles.md#public-inputs-and-identity),
   ORBI `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`, default fixture and
-  [archive](profiles.sh) only. Check staging and launcher independently;
+  [archive and recipe](profiles.sh) only. Bind the three SHA-256s separately
+  from the flag. Require the staged and selected `install/home/.local/bin/orbi`;
   reject the upstream archive, wheel or missing binding even with the same
   `orbi 0.7.95`. Both version spellings below map to explicit `--version`
   on the reference. Historical `--version` and `--help` observations: exit 0,
@@ -628,7 +629,10 @@ or L5 explanation cases; those observations remain with #35.
 These are proposed fixture operations, **not** new public spellings or live
 expectations. Each study below independently replays a scripted observation
 beside its #5 gap. Noninteractive, no prompts. Start ready without grants
-unless specified. Preserve state and make no requests unless listed.
+unless specified. Baseline: private owned roots, Linux x86-64-v3, glibc 2.27,
+Git, LLVM LLD and the #5 Blood pin available. `empty` means no local install
+or configuration. `ready` is the result of init. Preserve state and make no
+requests unless listed.
 
 | Study / scenario IDs in order | Input → required observation |
 | --- | --- |
@@ -643,8 +647,12 @@ unless specified. Preserve state and make no requests unless listed.
 | 4623 A4 `incompatible-upgrade` | Select → 4. Keep prior pin. |
 | 4624 A2 `unsupported-host` | Check only → 4. Use a supported host. |
 
-4605–4615 exit zero unless specified. 4616–4624 each start with prior state;
-require their distinct ID plus LF on stderr, empty stdout and no write, even
+4605–4615 exit zero unless specified. 4616–4624 each start with prior state
+and one observed input change, respectively: absent Git, Blood v0.0.27,
+changed binary digest, absent LLD, malformed config, symlink prefix, foreign
+prefix, prior schema v99 or x86-64-v2. Substituting a healthy host while
+keeping the same diagnostic first differs at `inspect`. Require their
+distinct ID plus LF on stderr, empty stdout and no write, even
 if rolled back. No live upgrade, downgrade, migration or rollback coverage.
 
 **Replay key.** Preserve capability, scenario ID, study, revision 1, fixture
