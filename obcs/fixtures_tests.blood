@@ -107,10 +107,10 @@ test "fixture: simultaneous pressure counts both buffers and never wraps" {
     }
 }
 
-priv fn witness_pair(mut pair: FixturePair) {
-    for arm in mut pair.arms {
-        let receipt = empty_sample(arm.watch.scope)
-        take_census(mut arm.watch, receipt)
+priv fn witness_pair(mut pair: FixturePair) needs { std.sys.Fs } {
+    for i in 0..2 {
+        let receipt = empty_sample(pair.arms[i].watch.scope)
+        record_census(mut pair, i, receipt)
     }
 }
 
@@ -217,20 +217,20 @@ test "fixture: no release after timeout, missing guard, ambiguous deletion or lo
             assert start_fixture(mut pair) == ""
             let good = empty_sample(pair.arms[0].watch.scope)
             let bad = empty_sample(pair.arms[1].watch.scope)
-            take_census(mut pair.arms[0].watch, good)
+            record_census(mut pair, 0, good)
             match change {
                 "timeout" => {
-                    take_census(mut pair.arms[1].watch, Census { reaper: .Some(""), zombies: .Some(1), ..bad.clone() })
+                    record_census(mut pair, 1, Census { reaper: .Some(""), zombies: .Some(1), ..bad.clone() })
                     assert pair.arms[1].watch.state == "pending"
-                    take_census(mut pair.arms[1].watch, Census { at: .Some(130), ..bad.clone() })
+                    record_census(mut pair, 1, Census { at: .Some(130), ..bad.clone() })
                 },
-                "control" => take_census(mut pair.arms[1].watch, Census { control: false, ..bad.clone() }),
+                "control" => record_census(mut pair, 1, Census { control: false, ..bad.clone() }),
                 "hidden" => std.sys.write_text("${pair.parent}/candidate/git/.extra", "retain")?,
                 "journal" => std.sys.Fs.remove("${pair.parent}/before.json")?,
                 "unexpected" => std.sys.write_text("${pair.parent}/unknown", "retain")?,
                 _ => {}
             }
-            if change != "pending" { take_census(mut pair.arms[1].watch, bad) }
+            if change != "pending" { record_census(mut pair, 1, bad) }
             assert release_fixture(mut pair) == "cleanup_unconfirmed"
             assert pair.arms[1].watch.state == "quarantine"
             let receipt = std.sys.Fs.read_text("${pair.parent}/cleanup.json")?
@@ -344,7 +344,7 @@ test "fixture: missing history and a renewed deadline cannot certify deletion" {
                     pair.arms[1].watch.guard.limits.reserve = .Some(11)
                     pair.arms[1].watch.cutoff = 131
                     let c = empty_sample(pair.arms[1].watch.scope)
-                    take_census(mut pair.arms[1].watch, Census { at: .Some(130), ..c })
+                    record_census(mut pair, 1, Census { at: .Some(130), ..c })
                 },
                 _ => {
                     let path = "${pair.parent}/before.json"
@@ -369,8 +369,8 @@ test "fixture: surviving child at cutoff belongs only to its own scope" {
             let other = 1 - index
             let good = empty_sample(pair.arms[other].watch.scope)
             let bad = empty_sample(pair.arms[index].watch.scope)
-            take_census(mut pair.arms[other].watch, good)
-            take_census(mut pair.arms[index].watch, Census { at: .Some(130), reaper: .Some(""),
+            record_census(mut pair, other, good)
+            record_census(mut pair, index, Census { at: .Some(130), reaper: .Some(""),
                 live: .Some(1), procs: 1, descriptors: 2, ..bad })
             assert release_fixture(mut pair) == "cleanup_unconfirmed"
             assert pair.arms[index].watch.failure == "surviving_child"

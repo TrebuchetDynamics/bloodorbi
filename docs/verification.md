@@ -42,8 +42,9 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 95 native tests passed (eight reader, six registry, 15 result ledger,
-eight BEQP, 23 causal trace, 15 fixture, 15 [measurement](research/measurement-format.md),
+findings, 109 native tests passed (eight reader, six registry, 15 result ledger,
+eight BEQP, 23 causal trace, 15 fixture, 14 [F3 retention](obcs/results.md#retention-and-interruption),
+15 [measurement](research/measurement-format.md),
 five [sensitivity controls](obcs/results.md#calibrate-the-observer);
 none skipped or refused), deliberate process refusals for a missing prior,
 hard-linked inputs and a changed requirement at the same revision, then
@@ -53,8 +54,9 @@ oversized, unexpected or unpinned inputs, then `OBCS inventory smoke passed`.
 The [BEQP replay](obcs/manifest.md) compares canonical offline records across
 locales and rejects changes, private input and writable or substituted intake,
 then prints `BEQP replay smoke passed`. The [offline fixture control](obcs/results.md#offline-fixture-boundary)
-requires a live refusal before and after synthetic cleanup and no reuse of
-the observer directory, then prints `OBCS offline fixture smoke passed`.
+requires exact stdout and stderr (including LF), rejects an extra line, checks
+both removal records, live refusal before and after synthetic cleanup and no
+reuse of the observer directory, then prints `OBCS offline fixture smoke passed`.
 See the [v1 authoring guide](obcs/scenarios.md) and [inventory guide](obcs/inventory.md)
 for recovery, and the [result precedence table](obcs/results.md) and
 [local comparison guide](obcs/results.md#compare-synthetic-traces) for ledger and trace controls.
