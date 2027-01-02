@@ -132,7 +132,7 @@ priv struct Teardown {
 priv struct FixtureArm {
     registration: Retention, work: Retention,
     name: str, identity: str, environment: Vec<str>, attempts: Vec<str>, started: bool,
-    observed: Vec<str>, originals: Vec<Census>, watch: Watch
+    scratch_id: str = "", observed: Vec<str>, originals: Vec<Census>, watch: Watch
 }
 
 @derive(std.Json)
@@ -193,11 +193,16 @@ priv fn directory_id(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
     "${st.dev}:${st.inode}"
 }
 
+priv fn leaf_identity(path: str, value: str) -> str needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return "" }
+    if (st.mode & 4095) != 256 { return "" }
+    let .Ok(raw) = try single_leaf(path, value.len()) else { return "" }
+    if !std.bytes.eq(raw, value) { return "" }
+    "${st.dev}:${st.inode}"
+}
+
 priv fn matches_leaf(path: str, value: str) -> bool needs { std.sys.Fs } {
-    let .Ok(st) = try std.sys.Fs.lstat(path) else { return false }
-    if (st.mode & 4095) != 256 { return false }
-    let .Ok(raw) = try single_leaf(path, value.len()) else { return false }
-    std.bytes.eq(raw, value)
+    !leaf_identity(path, value).is_empty()
 }
 
 priv fn count_entries(path: str, count: u64) -> bool needs { std.sys.Fs } {
@@ -205,14 +210,18 @@ priv fn count_entries(path: str, count: u64) -> bool needs { std.sys.Fs } {
     list.invalid.is_empty() && list.entries.len() == count
 }
 
-priv fn tree_id(path: str, seed: str, output: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn tree_id(path: str, seed: str, output: str, scratch_id: str) -> str needs { std.sys.Fs } fails { Invalid } {
     let id = directory_id(path)?
-    if !count_entries(path, 5) || !matches_leaf("$path/seed", seed) { fail problem("tree") }
+    let file = leaf_identity("$path/seed", seed)
+    if !count_entries(path, 5) || file.is_empty() { fail problem("tree") }
+    id.push("/$file")
     for dir in ["home", "runtime", "git", "tmp"] {
         let child = "$path/$dir"
         id.push("/${directory_id(child)?}")
         if dir == "tmp" && !output.is_empty() {
-            if !count_entries(child, 1) || !matches_leaf("$child/output", output) { fail problem("output") }
+            if !count_entries(child, 1) || scratch_id.is_empty() || leaf_identity("$child/output", output) != scratch_id {
+                fail problem("output")
+            }
         } else if !count_entries(child, 0) { fail problem("unexpected") }
     }
     id
@@ -243,7 +252,7 @@ priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair 
             if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() { fail problem("allocation") }
         }
         if (try seal("$path/seed", seed)).is_err() { fail problem("seed") }
-        let identity = tree_id(path, seed, "")?
+        let identity = tree_id(path, seed, "", "")?
         let record = registration(owner, path, guard, seed, name)
         arms.push(FixtureArm { work: record.clone(), registration: record, name: name.clone(), identity: identity.clone(), environment: variables(path),
             attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [], originals: [],
@@ -273,22 +282,26 @@ priv fn preflight(p: FixturePair) -> str needs { std.sys.Fs } {
     }
     let .Ok(list) = try std.sys.Fs.list_lossless(p.parent) else { return "ambiguous_tree" }
     if !list.invalid.is_empty() { return "ambiguous_tree" }
+    let records: u64 = 0
     for entry in list.entries {
+        if entry.name.ends_with(".census") { records += 1; continue }
         if entry.name == "before.json" && p.phase != "allocated" { continue }
         if entry.name != "reference" && entry.name != "candidate" && entry.name != "sibling" { return "ambiguous_tree" }
     }
+    if p.phase != "allocated" && !intact_census(p, records) { return "disputed_census" }
+    if p.phase == "allocated" && records != 0 { return "ambiguous_tree" }
     for arm in p.arms {
         let path = "${p.parent}/${arm.name}"
         if p.phase == "allocated" {
-            let .Ok(id) = try tree_id(path, p.seed, "") else { return "ambiguous_tree" }
+            let .Ok(id) = try tree_id(path, p.seed, "", "") else { return "ambiguous_tree" }
             if id != arm.identity { return "ambiguous_tree" }
         }
         if arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/${arm.identity}" { return "ambiguous_tree" }
         if arm.work.proposal != "remove-exact" { return "effect_denied" }
         let initial = watch(arm.watch.scope, arm.watch.guard) catch { e => return e.field.clone() }
         if arm.registration != registration(p.owner, path, arm.watch.guard, p.seed, arm.name) { return "ambiguous_tree" }
-        if p.phase == "allocated" && (arm.work != arm.registration || arm.started || !arm.observed.is_empty() || !arm.originals.is_empty() ||
-            std.json.encode(initial) != std.json.encode(arm.watch)) { return "stale_watch" }
+        if p.phase == "allocated" && (arm.work != arm.registration || !arm.scratch_id.is_empty() || arm.started ||
+            !arm.observed.is_empty() || !arm.originals.is_empty() || std.json.encode(initial) != std.json.encode(arm.watch)) { return "stale_watch" }
         if arm.environment != variables(path) || arm.attempts != ["read-seed", "write-scratch", "mock-github", "mock-engine"] {
             return "effect_denied"
         }
@@ -309,7 +322,8 @@ priv fn start_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
         arm.started = true
         arm.observed.push("seed-verified")
         let output = "${p.parent}/${arm.name}/tmp/output"
-        if (try seal(output, arm.name)).is_err() || !matches_leaf(output, arm.name) {
+        if (try seal(output, arm.name)).is_ok() { arm.scratch_id = leaf_identity(output, arm.name) }
+        if arm.scratch_id.is_empty() {
             quarantine(mut arm.watch, "write_failed")
             p.refusal = "write_failed"
             break
@@ -382,6 +396,7 @@ priv fn intact_setup(p: FixturePair) -> bool needs { std.sys.Fs } {
         let .Ok(initial) = try watch(arm.watch.scope, arm.watch.guard) else { return false }
         arm.watch = initial
         arm.started = false
+        arm.scratch_id = ""
         arm.observed.clear()
         arm.originals.clear()
         arm.work = arm.registration.clone()
@@ -390,12 +405,29 @@ priv fn intact_setup(p: FixturePair) -> bool needs { std.sys.Fs } {
     std.enc.hex_32(std.crypto.sha256(raw)) == p.before && matches_leaf("${p.parent}/before.json", raw)
 }
 
-// A cached state cannot stand in for lost or mismatched witness records.
-priv fn record_census(mut arm: FixtureArm, sample: Census) {
-    // Observer custody precedes reduction. Never rebuild this input from the
-    // watch, even if the remaining samples describe a consistent final state.
-    arm.originals.push(sample.clone())
-    take_census(mut arm.watch, sample)
+// The observer is independent of even a snapshot of the *whole* pair.
+// Seal each ordinal before reduction. A stale writer cannot reuse its slot.
+priv fn record_census(mut p: FixturePair, i: u64, sample: Census) needs { std.sys.Fs } {
+    if p.phase == "observing" {
+        let name = if i == 0 { "reference" } else { "candidate" }
+        let path = "${p.parent}/$name.${p.arms[i].originals.len()}.census"
+        if !owned(p) || (try seal(path, std.json.encode(sample))).is_err() {
+            quarantine(mut p.arms[i].watch, "disputed_census")
+        }
+    }
+    p.arms[i].originals.push(sample.clone())
+    take_census(mut p.arms[i].watch, sample)
+}
+
+priv fn intact_census(p: FixturePair, count: u64) -> bool needs { std.sys.Fs } {
+    if p.arms.len() != 2 || p.arms[0].originals.len() + p.arms[1].originals.len() != count { return false }
+    for i in 0..2 {
+        let name = if i == 0 { "reference" } else { "candidate" }
+        for n in 0..p.arms[i].originals.len() {
+            if !matches_leaf("${p.parent}/$name.$n.census", std.json.encode(p.arms[i].originals[n])) { return false }
+        }
+    }
+    true
 }
 
 priv fn witnessed(arm: FixtureArm) -> bool {
@@ -418,7 +450,7 @@ priv fn replay_agrees(arm: FixtureArm) -> bool {
 // or broken witness invalidates custody of the pair before any effect.
 priv fn retain_reason(mut arm: FixtureArm, parent: str, seed: str, now: u64) -> str needs { std.sys.Fs } {
     let path = "$parent/${arm.name}"
-    let actual = try tree_id(path, seed, arm.name)
+    let actual = try tree_id(path, seed, arm.name, arm.scratch_id)
     if !(actual is .Ok(id) && id == arm.identity) { arm.work.clean = false }
     if !arm.work.readable { return "unreadable" }
     if arm.work.lease_until <= now { return "expired" }
@@ -458,7 +490,9 @@ priv fn verified_receipt(parent: str, before: str, leaf: str) -> bool needs { st
     let .Ok(p) = try std.json.decode<FixturePair>(text) else { return false }
     if p.parent != parent || p.before != before || !owned(p) || !intact_setup(p) ||
         !matches_leaf(path, std.json.encode(p)) || !matches_leaf("$parent/sibling", "untouched") ||
-        p.phase != "quarantine" || p.arms.len() != 2 || !p.clock.fault.is_empty() || !count_entries(parent, 6) { return false }
+        p.phase != "quarantine" || p.arms.len() != 2 || !p.clock.fault.is_empty() { return false }
+    let records = p.arms[0].originals.len() + p.arms[1].originals.len()
+    if !count_entries(parent, 6 + records) || !intact_census(p, records) { return false }
     let now = p.clock.begin
     for i in 0..2 {
         let arm = p.arms[i].clone()
@@ -486,7 +520,9 @@ priv fn release_at(mut p: FixturePair, clock: Teardown) -> str needs { std.sys.F
     let now = clock.begin
     let eligible = intact
     for arm in mut p.arms {
-        if arm.watch.incident == "cutoff" && (!intact || !replay_agrees(arm)) {
+        let residual_claim = arm.watch.failure == "surviving_child" || arm.watch.failure == "unreaped_child" ||
+            arm.watch.failure == "open_descriptors"
+        if residual_claim && (!intact || !replay_agrees(arm)) {
             arm.watch.failure = ""
             arm.watch.incident = "disputed_census"
         }
@@ -557,13 +593,13 @@ priv fn run_fixture(base: str, mode: str, guard: MockGuard) -> str needs { std.s
     let pair = allocate_fixture(base, "fixture-v1", guard) catch { e => return e.field.clone() }
     let denied = start_fixture(mut pair)
     if !denied.is_empty() { return denied }
-    for arm in mut pair.arms {
-        let scope = arm.watch.scope.clone()
+    for i in 0..2 {
+        let scope = pair.arms[i].watch.scope.clone()
         let exit = Census { scope: scope.clone(), at: .Some(120), history: true, control: true,
             sibling: true, rescue: false, leader_reaped: true, procs: 1, descriptors: 2,
             reaper: .Some(""), live: .Some(1), zombies: .Some(0) }
-        record_census(mut arm, exit)
-        record_census(mut arm, Census { at: .Some(129), procs: 0, descriptors: 0,
+        record_census(mut pair, i, exit)
+        record_census(mut pair, i, Census { at: .Some(129), procs: 0, descriptors: 0,
             reaper: .Some("$scope/child"), live: .Some(0), ..exit })
     }
     release_fixture(mut pair)

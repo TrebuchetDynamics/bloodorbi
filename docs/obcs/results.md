@@ -398,7 +398,7 @@ separate from that source. F3 reference **NOT RUN** (no controlled pinned
 Runner execution), candidate **NOT RUN** (unavailable). No parity, live Git
 cleanup, process isolation, durable crash recovery or permission claim.
 
-After bootstrap, run all [12 focused tests](../../obcs/retention_tests.blood)
+After bootstrap, run all [14 focused tests](../../obcs/retention_tests.blood)
 with one command, then the real CLI boundary:
 
 ```sh
@@ -425,7 +425,15 @@ sentinel variations are allowed. Register → inject → check → teardown. The
 The pair is not clean after any dispute. Missing shared custody, forbidden
 effects or incomplete witness history stop both arms. `teardown.json` binds
 the delivery outcome separately from cleanup and includes the observer's
-original samples **and** the reducer history. Check these additional revision 1
+original samples **and** the reducer history. Before reducing each sample,
+seal `reference.N.census` or `candidate.N.census` (zero-based ordinal).
+Compare every sealed observation and the exact count before any removal and
+on receipt readback. A stale snapshot of both in-memory histories must not
+reuse an ordinal or omit an event. The seed and scratch file identities
+(device/inode at creation) must still match; replacing a leaf with identical
+bytes and permissions does not transfer ownership. This check assumes the
+same stable single writer as the directory checks, not protection against
+concurrent mutation or inode recycling. Check these additional revision 1
 controls against the same 100–130 ns schedule (work ends at 120; 130 excluded):
 
 | Control | Adverse #33 / frozen base observation | Required replay |
@@ -434,6 +442,7 @@ controls against the same 100–130 ns schedule (work ends at 120; 130 excluded)
 | M2/attribution | With live=1, lost control/history and no reaper, 129 had no cause; 130 falsely blamed the reference. | Preserve the event without a cause on either arm, including lost sibling integrity or rescue. An intact scoped survivor still fails only its own scope. |
 | F3/deadline | Instrumented completion at 129, 130 and 131 all yielded clean. | Sample begin, each confirmed removal and receipt completion. Only 129 succeeds here. Stop on late or regressing time; never spend a renewed reserve. |
 | F3/receipt | Simulated full-write error, close error and failed readback returned uncertainty but left clean public bytes. | No public clean receipt on error. Reject stale, incomplete and cross-root evidence. |
+| F3/rollback, F3/substitution | [PR #559](https://github.com/TrebuchetDynamics/bloodorbi/pull/559) initial head `4abb44f6a6ba32aa09f757947b4e668e5105f487`: a stale pair or same-byte seed replacement still allowed deletion. | Quarantine a stale pair; retain a substituted seed or output and retire only its unaffected neighbor. |
 | F3/interruption | No prior positive recovery claim. | Stop after the first recorded removal, fail the second, or simulate ENOSPC on the first effect's close. Keep the first effect and remaining root; replay makes no further changes. |
 
 Use `reference.removed` and `candidate.removed` for scope and completion time,

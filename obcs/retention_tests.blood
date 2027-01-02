@@ -14,7 +14,7 @@ test "F3: history retains the pipe holder when replay loses its prefix" {
             let p = setup_trial(tmp.path(), "prefix")?
             let holder = Census { at: .Some(120), descriptors: 2, procs: 1, live: .Some(1), reaper: .Some(""),
                 ..empty_sample(p.arms[i].watch.scope) }
-            record_census(mut p.arms[i], holder)
+            record_census(mut p, i, holder)
             witness_pair(mut p)
             let last = p.arms[i].watch.samples[1].clone()
             assert last.at == .Some(129)
@@ -34,12 +34,13 @@ test "F3: attribution requires intact evidence even at cutoff" {
             let p = setup_trial(tmp.path(), "guard")?
             let unsupported = Census { at: .Some(at), history: false, control: false, reaper: .None, live: .Some(1),
                 ..empty_sample(p.arms[0].watch.scope) }
-            record_census(mut p.arms[0], unsupported)
+            record_census(mut p, 0, unsupported)
             let other = empty_sample(p.arms[1].watch.scope)
-            record_census(mut p.arms[1], other)
+            record_census(mut p, 1, other)
             assert release_fixture(mut p) == "cleanup_unconfirmed"
             assert std.sys.Fs.read_text("${p.parent}/teardown.json")?.contains(std.json.encode(unsupported))
             assert p.reports[0].causes.is_empty() && p.arms[0].watch.failure == ""
+            assert p.reports[0].result == "ERROR" && p.reports[0].evidence == "INCONCLUSIVE"
             assert p.reports[1].result == "NOT RUN"
         }
     }
@@ -53,7 +54,7 @@ test "F3: complete single witness and replaced or reordered history" {
             let p = setup_trial(tmp.path(), change)?
             if change != "single" {
                 let sample = empty_sample(p.arms[0].watch.scope)
-                for n in [1u64, 2] { record_census(mut p.arms[0], Census { descriptors: n, ..sample.clone() }) }
+                for n in [1u64, 2] { record_census(mut p, 0, Census { descriptors: n, ..sample.clone() }) }
             }
             witness_pair(mut p)
             match change {
@@ -89,7 +90,7 @@ test "F3: unsupported residuals never become a failure on either arm" {
                     "foreign" => event.reaper = .Some("other/child"),
                     _ => event.zombies = .None
                 }
-                record_census(mut p.arms[i], event)
+                record_census(mut p, i, event)
                 witness_pair(mut p)
                 assert release_fixture(mut p) == "cleanup_unconfirmed"
                 assert p.arms[i].watch.state == "quarantine" && p.arms[i].watch.failure == ""
@@ -355,7 +356,7 @@ test "F3: a late start cannot spend the reserve or renew ownership" {
 
 test "F3: matching stale registrations and unsupported cached causes have no authority" {
     provide { std.sys.SystemFs } {
-        for change in ["stale", "lost-prefix", "wrong-scope"] {
+        for change in ["stale", "lost-prefix", "wrong-scope", "lost-incident"] {
             let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "custody")?
             defer std.r#test.TempDir.close_quiet(move tmp)
             let p = allocate_fixture(tmp.path(), change, control())?
@@ -368,14 +369,53 @@ test "F3: matching stale registrations and unsupported cached causes have no aut
             }
             assert start_fixture(mut p) == ""
             let holder = Census { at: .Some(120), live: .Some(1), reaper: .Some(""), ..empty_sample(p.arms[0].watch.scope) }
-            record_census(mut p.arms[0], holder)
-            record_census(mut p.arms[0], Census { at: .Some(130), ..holder })
+            record_census(mut p, 0, holder)
+            record_census(mut p, 0, Census { at: .Some(130), ..holder })
             assert p.arms[0].watch.failure == "surviving_child"
             if change == "lost-prefix" { p.arms[0].watch.samples = [p.arms[0].watch.samples[1].clone()] }
+            else if change == "lost-incident" { p.arms[0].watch.incident = "" }
             else { p.arms[0].watch.samples[1].scope = "candidate" }
             assert release_fixture(mut p) == "cleanup_unconfirmed"
             assert p.reports[0].causes.is_empty() && p.reports[1].result == "NOT RUN"
             assert std.sys.Fs.exists("${p.parent}/reference")?
+        }
+    }
+}
+
+test "F3: an older pair snapshot cannot forget a later holder" {
+    provide { std.sys.SystemFs } {
+        for i in 0..2 {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "rollback")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "rollback")?
+            let stale = p.clone()
+            let holder = Census { at: .Some(120), descriptors: 2, procs: 1, live: .Some(1), reaper: .Some(""),
+                ..empty_sample(p.arms[i].watch.scope) }
+            record_census(mut p, i, holder)
+            witness_pair(mut stale)
+            assert release_fixture(mut stale) == "cleanup_unconfirmed"
+            assert std.sys.Fs.read_text("${p.parent}/${p.arms[i].name}.0.census")? == std.json.encode(holder)
+            assert std.sys.Fs.exists("${p.parent}/reference")? && std.sys.Fs.exists("${p.parent}/candidate")?
+            assert !confirmed_cleanup(p.parent, p.before)
+        }
+    }
+}
+
+test "F3: matching bytes do not transfer ownership of a replacement file" {
+    provide { std.sys.SystemFs } {
+        for leaf in ["seed", "tmp/output"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "substitute")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "substitute")?
+            witness_pair(mut p)
+            let path = "${p.parent}/reference/$leaf"
+            let original = std.sys.Fs.read_text(path)?
+            std.sys.Fs.rename(path, "${tmp.path()}/saved")?
+            seal(path, original)?
+            let replacement = std.sys.Fs.lstat(path)?
+            assert release_fixture(mut p) == "cleanup_unconfirmed"
+            assert std.sys.Fs.lstat(path)?.inode == replacement.inode && std.sys.Fs.read_text(path)? == original
+            assert !std.sys.Fs.exists("${p.parent}/candidate")? && !confirmed_cleanup(p.parent, p.before)
         }
     }
 }

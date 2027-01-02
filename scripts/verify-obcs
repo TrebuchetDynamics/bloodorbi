@@ -173,8 +173,11 @@ scratch=$(mktemp -d "$root/.orbi/fixture.XXXXXX")
     test "$(cat fixture-v1/sibling)" = untouched
     test -s fixture-v1/before.json
     test -s fixture-v1/teardown.json
-    test -s fixture-v1/reference.removed
-    test -s fixture-v1/candidate.removed
+    for arm in reference candidate; do
+        test -s "fixture-v1/$arm.0.census"
+        test -s "fixture-v1/$arm.1.census"
+        test -s "fixture-v1/$arm.removed"
+    done
     test ! -e fixture-v1/cleanup.pending
     test ! -e fixture-v1/uncertain.json
     test -s fixture-v1/cleanup.json

@@ -42,8 +42,8 @@ reuse is disabled. A cached verdict or a build alone is not a test run.
 
 The separate [OBCS check](../scripts/verify-obcs) builds `build/obcs` from
 an isolated package copy with no sibling application. Expect zero lint
-findings, 107 native tests passed (eight reader, six registry, 15 result ledger,
-eight BEQP, 23 causal trace, 15 fixture, 12 [F3 retention](obcs/results.md#retention-and-interruption),
+findings, 109 native tests passed (eight reader, six registry, 15 result ledger,
+eight BEQP, 23 causal trace, 15 fixture, 14 [F3 retention](obcs/results.md#retention-and-interruption),
 15 [measurement](research/measurement-format.md),
 five [sensitivity controls](obcs/results.md#calibrate-the-observer);
 none skipped or refused), deliberate process refusals for a missing prior,
