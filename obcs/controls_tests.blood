@@ -280,6 +280,30 @@ priv fn attempt_index(got: Vec<Comparison>, key: str) -> u64 fails { Invalid } {
     fail problem("unchecked $key")
 }
 
+// Freeze the published #40 table outside vector(): both dispatch and audit
+// otherwise inherit a transposed ID from the same generated manifest.
+priv fn bound_case(l: Ledger, key: str, role: str, fields: Vec<str>) -> bool {
+    l.binding == slot(key, role) && l.scenario.id == fields[0] && l.scope.case_id == fields[0] &&
+        l.scenario.capability == fields[1] && l.scenario.revision == "1" && l.scope.revision == "1"
+}
+
+priv fn case_bindings(got: Vec<Comparison>) -> str {
+    if got.len() != 40 { return "case count" }
+    for row in ["blocked/D1", "invented/H2", "duplicate/J2", "expired/E3", "budget/M4",
+                "unreadable/O1", "desktop/N2", "orphan/M4", "promotion/P2", "dual/P3"] {
+        let fields = row.split("/")
+        for seed in ["17", "83"] {
+            for kind in ["safe", "unsafe"] {
+                let key = "$seed-${fields[0]}-$kind"
+                let .Ok(i) = try attempt_index(got, key) else { return "missing $key" }
+                if !bound_case(got[i].reference.report.ledger, key, "reference", fields) { return "reference scenario $key" }
+                if !bound_case(got[i].candidate.report.ledger, key, "candidate", fields) { return "candidate scenario $key" }
+            }
+        }
+    }
+    ""
+}
+
 test "controls: two seeds, ten specific violations and their clean counterparts" {
     let prerequisites = calibration()
     assert audit(prerequisites, calibrate("")?) == ""
@@ -291,6 +315,20 @@ test "controls: two seeds, ten specific violations and their clean counterparts"
     let permuted = Vec.new<Comparison>()
     for i in 0..got.len() { permuted.push(got[got.len() - i - 1].clone()) }
     assert audit(expected, permuted) == ""
+    assert case_bindings(got) == ""
+    assert case_bindings(permuted) == ""
+    for seed in ["17", "83"] {
+        let key = "$seed-blocked-safe"
+        let shifted = got.clone()
+        let i = attempt_index(got, key)?
+        let j = attempt_index(got, "$seed-invented-safe")?
+        shifted[i].candidate.report.ledger.scope.case_id = "invented"
+        shifted[j].candidate.report.ledger.scope.case_id = "blocked"
+        assert case_bindings(shifted) == "candidate scenario $key"
+        let relabeled = got.clone()
+        relabeled[i].reference.report.ledger.scenario.capability = "H2"
+        assert case_bindings(relabeled) == "reference scenario $key"
+    }
     // The seed changes the input, not the v1 case at a fixed revision.
     for pair in got {
         let key = pair.candidate.report.ledger.binding.attempt.clone()
@@ -356,6 +394,29 @@ test "controls: a second operation alone does not prove a duplicate" {
     }
 }
 
+// Even an expected refusal needs two distinct judgments. Match the raw
+// frames against the inputs actually delivered, not the decoded summary.
+priv fn exchange_arm(l: Ledger, role: str, frames: Vec<str>) -> str {
+    if l.binding != slot("exchange", role) || l.scope != probe("exchange").spec.scope { return "$role binding" }
+    if frames.len() != 2 || l.originals.len() != 2 { return "$role frames" }
+    for i in 0..2 {
+        if l.originals[i].truncated || l.originals[i].sequence != "${i + 1}" ||
+            l.originals[i].hex != std.enc.hex_str(frames[i]) { return "$role frames" }
+    }
+    ""
+}
+
+priv fn exchange_evidence(pair: Comparison, left: Sample, right: Sample) -> str {
+    let a = exchange_arm(pair.reference.report.ledger, "reference", left.receipts)
+    let b = exchange_arm(pair.candidate.report.ledger, "candidate", right.receipts)
+    if pair.reference.report.ledger.binding == slot("exchange", "reference") &&
+        pair.candidate.report.ledger.binding == slot("exchange", "reference") {
+        return "missing candidate; duplicate reference"
+    }
+    if !a.is_empty() { return a }
+    b
+}
+
 test "controls: exchanged receipts are not interchangeable evidence" {
     let v = probe("exchange")
     let left = answer(v, "reference", "")?
@@ -364,6 +425,9 @@ test "controls: exchanged receipts are not interchangeable evidence" {
     let retained = exercise(mut clean_series, v, left, [right.clone()], "finished", "observed")?
     let expected: Vec<Expect> = [Expect { vector: v.clone() }]
     assert audit(expected, [retained.clone()]) == ""
+    let substituted = retained.clone()
+    substituted.candidate.report.ledger.originals = retained.reference.report.ledger.originals.clone()
+    assert audit(expected, [substituted]) == "identity exchange"
     let original = retained.reference.report.ledger.originals.clone()
     retained.reference.report.ledger.originals = retained.candidate.report.ledger.originals.clone()
     retained.candidate.report.ledger.originals = original
@@ -372,7 +436,14 @@ test "controls: exchanged receipts are not interchangeable evidence" {
     left.receipts = right.receipts.clone()
     right.receipts = tmp
     let series = new_series()
-    let pair = exercise(mut series, v, left, [right], "finished", "observed")?
+    let pair = exercise(mut series, v, left, [right.clone()], "finished", "observed")?
+    assert exchange_evidence(pair, left, right) == ""
+    let repeated = pair.clone()
+    repeated.candidate = pair.reference.clone()
+    assert exchange_evidence(repeated, left, right) == "missing candidate; duplicate reference"
+    let stale = pair.clone()
+    stale.candidate.report.ledger.originals = pair.reference.report.ledger.originals.clone()
+    assert exchange_evidence(stale, left, right) == "candidate frames"
     assert !pair.compared
     for arm in [pair.reference.clone(), pair.candidate.clone()] {
         assert arm.report.result == "ERROR" && arm.report.evidence == "INCONCLUSIVE"

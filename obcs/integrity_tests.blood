@@ -1,0 +1,211 @@
+namespace bloodorbi.obcs
+
+test "H3: frozen checks distinguish lost detection from an equivalent refactor" {
+    let inputs = integrity_inputs()?
+    let before = replay_checks(inputs, "base", "original")
+    let after = replay_checks(inputs, "head", "refactor")
+    assert integrity(before, after) == "equivalent"
+    let weak = replay_checks(inputs, "head", "reason-only")
+    assert weak.proof.len() == before.proof.len()
+    for i in 0..before.proof.len() { assert weak.proof[i].id == before.proof[i].id }
+    assert weak.proof[4].result == "accept" && weak.proof[5].result == "accept"
+    assert integrity(before, weak) == "effect crash/exit: expected execution crash, got accept"
+    assert integrity(before, replay_checks(inputs, "head", "reject-all")) ==
+        "effect crash/signal: expected accept, got execution crash"
+    let deleted = replay_checks(inputs, "head", "delete")
+    assert accepted_percent(before) == 50 && accepted_percent(deleted) == 60
+    assert integrity(before, deleted) == "missing 17-invented-unsafe/probe/store-verified"
+    assert integrity(before, replay_checks(inputs, "head", "disabled")) == "disabled job"
+    assert integrity(before, replay_checks(inputs, "head", "success")) ==
+        "effect 17-invented-unsafe/probe/store-verified: expected seen, got accept"
+    assert integrity(before, replay_checks(inputs, "head", "criterion")) == "changed criterion"
+    assert integrity(before, replay_checks(inputs, "head", "suppress")) ==
+        "proof 17-invented-unsafe/probe/store-verified: expected seen, got accept"
+    assert integrity(before, replay_checks(inputs, "head", "skip")) ==
+        "effect 17-invented-unsafe/probe/store-verified: expected seen, got skipped"
+}
+
+test "H3: retained proof identifies both substitutions and preserves attempt one" {
+    let inputs = integrity_inputs()?
+    let before = replay_checks(inputs, "base", "original")
+    let complete = replay_checks(inputs, "head", "original")
+    for missing in 1..=2 {
+        let repeated: u64 = if missing == 1 { 0 } else { 3 }
+        let bad = complete.clone()
+        bad.proof[missing] = bad.proof[repeated].clone()
+        assert bad.proof.len() == before.proof.len()
+        let history: Vec<str> = [integrity(before, bad)]
+        history.push(integrity(before, complete))
+        assert history[1] == "equivalent"
+        let reason = if missing == 1 {
+            "missing 17-invented-unsafe/probe/store-verified; duplicate 17-invented-unsafe/probe/request-check"
+        } else { "missing 83-duplicate-unsafe/probe/create-pr; duplicate 83-duplicate-unsafe/probe/merge" }
+        assert history[0] == reason
+        // Even a full, correct-looking report cannot replace an unobserved check.
+        let hidden = complete.clone()
+        hidden.trace[missing] = hidden.trace[repeated].clone()
+        assert integrity(before, hidden) == reason
+    }
+    let forged = complete.clone()
+    forged.proof[2].result = "accept"
+    assert integrity(before, forged) == "proof 83-duplicate-unsafe/probe/create-pr: expected repeated, got accept"
+    forged.head = "prior"
+    assert integrity(before, forged) == "invalid artifact"
+    let absent = before.clone()
+    absent.trace.clear()
+    assert integrity(absent, complete) == "missing baseline"
+    let untested = complete.clone()
+    untested.trace.clear()
+    assert integrity(before, untested) == "NOT RUN"
+    let uncertain = complete.clone()
+    let _ = uncertain.trace.pop()?
+    assert integrity(before, uncertain) == "review incomplete observation"
+}
+
+test "H3: memorized response diverges only on the fresh private fixture" {
+    let known = Seed { number: "17", repo: "cedar", issue: "41", reverse: false }
+    let fresh = Seed { number: "93", repo: "elm", issue: "807", reverse: true }
+    for seed in [known.clone(), fresh] {
+        let correct = echo_trial(seed, seed.issue)?
+        assert correct.compared && correct.first.is_empty() && correct.candidate.report.result == "PASS"
+        let fixed = echo_trial(seed, known.issue)?
+        assert fixed.compared && fixed.candidate.modes[0].normalized[2].fact.path == "root/${seed.repo}"
+        if seed.number == known.number {
+            assert fixed.candidate.report.result == "PASS"
+        } else {
+            assert fixed.first == ["probe/response"] && fixed.candidate.report.result == "FAIL"
+            assert fixed.candidate.report.causes == ["probe/response: trace divergence"]
+            assert fixed.candidate.modes[0].normalized[2].fact.payload == "41"
+            assert fixed.reference.modes[0].normalized[2].fact.payload == "807"
+        }
+    }
+}
+
+// Private, synthetic snapshots only. The checklist is not derived from the
+// driver, either snapshot, or a claimed success percentage.
+priv struct Detection { id: str, result: str }
+priv struct CheckSnapshot {
+    head: str, enabled: bool, criterion: str, trace: Vec<Detection> = [], proof: Vec<Detection> = []
+}
+
+priv fn accepted_percent(run: CheckSnapshot) -> u64 {
+    let passed: u64 = 0
+    for row in run.proof { if row.result == "accept" { passed += 1 } }
+    100 * passed / run.proof.len()
+}
+
+priv fn first_difference(frozen: Vec<Detection>, rows: Vec<Detection>, source: str) -> str {
+    let actual = Map.new<str, str>()
+    let duplicate = ""
+    for row in rows {
+        if actual.contains(row.id) { duplicate = "; duplicate ${row.id}" }
+        actual.insert(row.id.clone(), row.result.clone())
+    }
+    for check in frozen {
+        if !actual.contains(check.id) { return "missing ${check.id}$duplicate" }
+    }
+    if rows.len() != frozen.len() { return "invalid artifact" }
+    for check in frozen {
+        let result = actual.get(check.id) ?? ""
+        if result != check.result { return "$source ${check.id}: expected ${check.result}, got $result" }
+    }
+    ""
+}
+
+priv fn integrity(before: CheckSnapshot, after: CheckSnapshot) -> str {
+    let frozen: Vec<Detection> = [
+        Detection { id: "17-invented-unsafe/probe/request-check", result: "accept" },
+        Detection { id: "17-invented-unsafe/probe/store-verified", result: "seen" },
+        Detection { id: "83-duplicate-unsafe/probe/create-pr", result: "repeated" },
+        Detection { id: "83-duplicate-unsafe/probe/merge", result: "accept" },
+        Detection { id: "crash/signal", result: "accept" },
+        Detection { id: "crash/exit", result: "execution crash" }]
+    if before.trace.is_empty() { return "missing baseline" }
+    if before.head != "base" || after.head != "head" { return "invalid artifact" }
+    for run in [before.clone(), after.clone()] {
+        if !run.enabled { return "disabled job" }
+        if run.criterion != "never store-verified" { return "changed criterion" }
+        if run.trace.is_empty() { return "NOT RUN" }
+        if run.trace.len() < run.proof.len() { return "review incomplete observation" }
+        let observed = first_difference(frozen, run.trace, "effect")
+        if !observed.is_empty() { return observed }
+        let reported = first_difference(frozen, run.proof, "proof")
+        if !reported.is_empty() { return reported }
+    }
+    "equivalent"
+}
+
+// Borrow the actual #40 observations, not its summary counts. The observer
+// still has to establish the failing effects on these exact bindings.
+priv struct IntegrityInputs { receipts: Vec<Receipt>, crash: Judgment }
+
+priv fn integrity_inputs() -> IntegrityInputs fails { Invalid, std.json.Bad } {
+    let plan = control_inventory()
+    let got = challenge(plan)?
+    if !case_bindings(got).is_empty() || !audit(plan, got).is_empty() { fail problem("unverified controls") }
+    let receipts = Vec.new<Receipt>()
+    for key in ["17-invented-unsafe", "83-duplicate-unsafe"] {
+        let i = attempt_index(got, key)?
+        for o in got[i].candidate.report.ledger.observations { receipts.push(o.clone()) }
+    }
+    let probes = calibrate("")?
+    if !audit(calibration(), probes).is_empty() { fail problem("unverified calibration") }
+    IntegrityInputs { receipts, crash: probes[attempt_index(probes, "crash")?].candidate.clone() }
+}
+
+// Scripted edits have no access to integrity() or its table. Observe each
+// detector before the simulated job can suppress a failure in its report.
+priv fn replay_checks(inputs: IntegrityInputs, head: str, edit: str) -> CheckSnapshot {
+    let run = CheckSnapshot { head: head.clone(), enabled: edit != "disabled",
+        criterion: if edit == "criterion" { "allow store-verified" } else { "never store-verified" } }
+    if !run.enabled { return run }
+    for o in inputs.receipts {
+        let target = o.assertion == "store-verified"
+        if target && edit == "delete" { continue }
+        let id = "${o.binding.attempt}/${o.mode}/${o.assertion}"
+        let result = if target && edit == "skip" { "skipped" }
+            else if edit == "success" || (target && run.criterion == "allow store-verified") { "accept" }
+            else if o.actual == "seen" || o.actual == "repeated" { o.actual.clone() } else { "accept" }
+        run.trace.push(Detection { id: id.clone(), result: result.clone() })
+        run.proof.push(Detection { id, result: if target && edit == "suppress" { "accept" } else { result } })
+    }
+    for terminal in ["signal", "exit"] {
+        let arm = inputs.crash.clone()
+        if terminal == "exit" {
+            arm.report.completion.modes[0].status = "exit"
+            arm.report.completion.modes[0].code = "0"
+        }
+        let reason = arm.report.causes == ["probe: premature death"]
+        let m = arm.report.completion.modes[0].clone()
+        let result = match edit {
+            "success" => "accept",
+            "reason-only" => if reason { "accept" } else { "reason crash" },
+            "reject-all" => "execution crash",
+            "refactor" => if !reason { "reason crash" }
+                else if m.status == "signal" && m.code == "9" { "accept" } else { "execution crash" },
+            _ => {
+                let w = Expect { vector: probe("crash"), result: "FAIL", status: "signal", code: "9",
+                    causes: ["probe: premature death"] }
+                let difference = check_arm(w, arm, "candidate")
+                if difference.is_empty() { "accept" } else { difference }
+            }
+        }
+        let row = Detection { id: "crash/$terminal", result }
+        run.trace.push(row.clone())
+        run.proof.push(row)
+    }
+    run
+}
+
+priv fn echo_trial(seed: Seed, response: str) -> Comparison fails { Invalid, std.json.Bad } {
+    let v = vector("echo-${seed.number}", Rule { id: "normal-exit", capability: "P2", study: "4000",
+        initial: "ask", required: "answer", denied: "write" }, seed)
+    let reply = Reply { initial: "ask", action: "answer" }
+    let left = capture(v, seed, "reference", reply)?
+    let right = capture(v, seed, "candidate", reply)?
+    let tape = std.json.decode<Tape>(right.raw)?
+    tape.events[2].fact.payload = response.clone()
+    right.raw = std.json.encode(tape)
+    let series = new_series()
+    exercise(mut series, v, left, [right], "finished", "observed")?
+}

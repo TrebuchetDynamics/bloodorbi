@@ -96,7 +96,9 @@ checks custody, refusals and the independent mock census. [traces.blood](../../o
 compares [scoped causal observations](../obcs/results.md#compare-synthetic-traces);
 [traces_tests.blood](../../obcs/traces_tests.blood) replays synthetic arms only.
 `controls_tests.blood` checks both interfaces against independent synthetic
-expectations without running either program.
+expectations without running either program. `integrity_tests.blood` replays
+H3 detector edits against frozen controls; `retention_tests.blood` checks F3
+interruption and retention.
 [manifest.blood](../../obcs/manifest.blood)
 validates [BEQP identities](../obcs/manifest.md); [manifest_tests.blood](../../obcs/manifest_tests.blood)
 uses synthetic custody only. [measurement.blood](../../obcs/measurement.blood)
@@ -284,6 +286,7 @@ obcs/campaign-v1.json
 obcs/controls_tests.blood
 obcs/fixtures.blood
 obcs/fixtures_tests.blood
+obcs/integrity_tests.blood
 obcs/main.blood
 obcs/main_tests.blood
 obcs/manifest.blood
@@ -297,6 +300,7 @@ obcs/registry.blood
 obcs/registry_tests.blood
 obcs/results.blood
 obcs/results_tests.blood
+obcs/retention_tests.blood
 obcs/traces.blood
 obcs/traces_tests.blood' || { echo 'Recheck the package inventory'; return 1; }
 }
@@ -312,7 +316,7 @@ cp -R bloodorbi obcs "$trial/"
   git add bloodorbi obcs
   inventory
   for file in obcs/controls_tests.blood obcs/fixtures.blood obcs/fixtures_tests.blood obcs/results.blood obcs/manifest.blood obcs/manifest_tests.blood obcs/traces.blood obcs/traces_tests.blood \
-      obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
+      obcs/integrity_tests.blood obcs/retention_tests.blood obcs/measurement.blood obcs/measurement_tests.blood obcs/baseline-v1.json obcs/campaign-v1.json obcs/registry-v2.json; do
     mv "$file" held
     git add -u obcs
     if inventory; then echo 'False pass'; exit 1; else test "$?" = 1; fi
@@ -330,8 +334,8 @@ echo 'Layout and both routes checked'
 )
 ```
 
-Expect exit 0 and `Layout and both routes checked`. Require 15
-`Recheck the package inventory` refusals (13 missing files from the loop
+Expect exit 0 and `Layout and both routes checked`. Require 17
+`Recheck the package inventory` refusals (15 missing files from the loop
 above, extra application or suite file). Blood requires ten named
 rejections on in-memory copies: diagram alone, provider in scheduling,
 reversed verification, adapter publication and callback, lost policy,
