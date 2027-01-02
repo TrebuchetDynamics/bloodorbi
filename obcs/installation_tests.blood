@@ -1,0 +1,545 @@
+namespace bloodorbi.obcs
+
+test "A-pack: #5 bare help and version receipts are byte exact in two roots" {
+    for root in ["cedar", "elm"] {
+        for id in ["bare", "version", "version-flag"] {
+            let j = replay_a(case_a(id)?, root, transcript(id)?)?
+            assert checked_a(j)? == ""
+            assert j.report.result == "PASS"
+            assert j.report.completion.modes[0].code == "0"
+            assert j.report.ledger.observations.len() == 12
+        }
+    }
+    let c = case_a("bare")?
+    let wrong = transcript("bare")?
+    wrong.out = "Usage: bloodorbi version | --version"
+    wrong.code = "2"
+    let j = replay_a(c, "elm", wrong)?
+    assert j.report.result == "FAIL"
+    assert j.modes[0].first == ["stdout"]
+    assert j.modes[0].changed.contains("exit")
+    wrong.argv = ["--help"]
+    assert replay_a(c, "elm", wrong)?.modes[0].first == ["launch"]
+}
+
+test "A-pack: bogus remains FAIL; swapped unavailable report cannot borrow a launch" {
+    let c = case_a("bogus")?
+    let actual = transcript("bogus")?
+    let error = mapping_a(c, build_five(), [actual.clone()])?
+    assert checked_a(error.judgment)? == ""
+    assert error.judgment.report.result == "FAIL" && error.judgment.report.causes == ["cli: nonzero exit"]
+    assert error.judgment.report.completion.modes[0].code == "2"
+    assert checked_a(replay_a(c, "elm", actual)?)? == ""
+    let wrong = actual.clone()
+    wrong.code = "0"
+    assert replay_a(c, "cedar", wrong)?.modes[0].first == ["exit"]
+    wrong = actual.clone()
+    wrong.out = wrong.err.clone()
+    wrong.err = ""
+    let moved = replay_a(c, "cedar", wrong)?
+    assert moved.modes[0].first == ["stdout"]
+    assert moved.modes[0].changed.contains("stderr")
+    let gap = mapping_a(case_a("explain")?, build_five(), [])?
+    assert gap.judgment.report.result == "NOT RUN" && gap.judgment.report.ledger.observations.is_empty()
+    assert audit_a(["bogus", "explain"], [error.clone(), gap.clone()])? == ""
+    // Raw comparator results are not build observations, even if identical.
+    let direct = replay_a(c, "cedar", actual)?
+    let absent = evaluate_a(case_a("explain")?, "cedar", .None, "not-run", "#5 inventory: no mapping for explain", [])?
+    let raw = MappedA { judgment: direct, ..error.clone() }
+    raw.build.census = false
+    let unobserved = MappedA { judgment: absent, ..gap.clone() }
+    unobserved.build.census = false
+    assert audit_a(["bogus", "explain"], [raw, unobserved.clone()])? == "witness bogus"
+    assert audit_a(["bogus", "explain"], [error.clone(), unobserved])? == "witness explain"
+    let crossed = gap.clone()
+    crossed.launches = error.launches.clone()
+    assert audit_a(["explain"], [crossed])? == "launches explain"
+    let unwitnessed = error.clone()
+    unwitnessed.launches.clear()
+    assert audit_a(["bogus"], [unwitnessed])? == "launches bogus"
+    let wrong_build = gap.clone()
+    wrong_build.build.bytes = "changed"
+    assert audit_a(["explain"], [wrong_build])? == "witness explain"
+    assert audit_a(["bogus", "explain"], [gap.clone(), error.clone()])? == "identity bogus"
+    let exchanged = MappedA { judgment: gap.judgment.clone(), ..error.clone() }
+    let concealed = MappedA { judgment: error.judgment.clone(), ..gap.clone() }
+    assert audit_a(["bogus", "explain"], [exchanged, concealed])? == "identity bogus"
+    let swapped = error.clone()
+    swapped.judgment.report.completion = gap.judgment.report.completion.clone()
+    let hidden = gap.clone()
+    hidden.judgment.report.completion = error.judgment.report.completion.clone()
+    assert audit_a(["bogus", "explain"], [swapped, hidden])? == "execution bogus"
+    let stale = gap.clone()
+    stale.judgment.report.ledger.scope.study_id = "4604"
+    assert audit_a(["explain"], [stale])? == "identity explain"
+    let forged = gap.clone()
+    forged.judgment.report.result = "PASS"
+    assert audit_a(["explain"], [forged])? == "unavailable explain"
+}
+
+// v1 fixtures. Only the four documented #5 spellings have launch mappings.
+// All other requests below are inert operation keys, not proposed CLI syntax.
+@derive(std.Json, Eq)
+priv struct RecordA {
+    initial: str = "ready", host: str = "baseline", grant: str = "none",
+    argv: Vec<str>, out: str = "", err: str = "", code: str = "0", after: str = "ready",
+    effects: Vec<str> = [], proof: str = "local", elapsed: str = "12", cleanup: str = "clean"
+}
+priv struct CaseA {
+    id: str, cap: str, study: str, want: RecordA, mapping_only: bool = false
+}
+
+priv const COMPILER_A: str = "v0.0.28 c3b7430d145ebedb7248e0b92a86780d14c8c211 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 988ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10 Linux-x86-64-v3 glibc-2.27 LLVM-LLD"
+
+priv fn cases_a() -> Vec<CaseA> {
+    let cases: Vec<CaseA> = [
+        CaseA { id: "version", cap: "A2", study: "4601", want: RecordA { argv: ["version"], out: "bloodorbi 0.1.0-dev\n" } },
+        CaseA { id: "version-flag", cap: "A2", study: "4602", want: RecordA { argv: ["--version"], out: "bloodorbi 0.1.0-dev\n" } },
+        CaseA { id: "bare", cap: "A3", study: "4603", want: RecordA { argv: [], out: "Usage: bloodorbi version | --version\n" } },
+        CaseA { id: "bogus", cap: "A3", study: "4604", want: RecordA { argv: ["bogus"], code: "2",
+            err: "Unknown command. Usage: bloodorbi version | --version\n" } },
+        CaseA { id: "doctor", cap: "A2", study: "4605", want: RecordA { argv: ["doctor"], out: "supported: Linux x86-64-v3 glibc 2.27\n" } },
+        CaseA { id: "plan", cap: "A3", study: "4606", want: RecordA { argv: ["plan"], out: "plan only\n" } },
+        CaseA { id: "dry-run", cap: "A3", study: "4607", want: RecordA { argv: ["dry-run"], out: "dry only\n" } },
+        CaseA { id: "denied", cap: "A3", study: "4608", want: RecordA { argv: ["run"], code: "1", err: "run denied\n" } },
+        CaseA { id: "authorized", cap: "A3", study: "4609", want: RecordA { grant: "run", argv: ["run"], effects: ["dispatch"], out: "accepted\n" } },
+        CaseA { id: "install", cap: "A1", study: "4610", want: RecordA { initial: "empty", grant: "init", argv: ["init"], effects: ["write"], out: "initialized\n" } },
+        CaseA { id: "reinstall", cap: "A1", study: "4611", want: RecordA { grant: "init", argv: ["init"], out: "unchanged\n" } },
+        CaseA { id: "compatible", cap: "A1", study: "4612", want: RecordA { grant: "init", initial: "v1-custom", argv: ["init"], after: "v1-custom", out: "unchanged\n" } },
+        CaseA { id: "schedule-denied", cap: "A1", study: "4613", want: RecordA { grant: "init", argv: ["schedule"], code: "1", err: "schedule denied\n" } },
+        CaseA { id: "schedule-grant", cap: "A1", study: "4614", want: RecordA { grant: "schedule", argv: ["schedule"], effects: ["schedule"], out: "scheduled\n" } },
+        CaseA { id: "compiler", cap: "A4", study: "4615", want: RecordA { initial: "prior", grant: "select", argv: ["select"], proof: COMPILER_A,
+            effects: ["write"], after: "v0-0-28", out: "verified\n" } }]
+    // One input fault at a time. Stable codes are fixture diagnostics, not
+    // observed commands. Refusal preserves the previous configuration/pin.
+    for row in ["4616 A2 missing-dependency doctor 3 git=absent", "4617 A4 unsupported-compiler select 4 blood=v0.0.27",
+        "4618 A4 changed-binary select 1 binary-sha256=888ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10",
+        "4619 A4 missing-linker select 3 lld=absent", "4620 A1 invalid-config init 1 config=malformed",
+        "4621 A1 unsafe-path init 1 prefix=symlink", "4622 A1 conflicting-install init 1 prefix=foreign", "4623 A4 incompatible-upgrade select 4 prior-schema=v99",
+        "4624 A2 unsupported-host doctor 4 cpu=x86-64-v2"] {
+        let f = row.split(" ")
+        cases.push(CaseA { id: f[2].clone(), cap: f[1].clone(), study: f[0].clone(), want: RecordA { initial: "prior",
+            host: f[5].clone(), grant: if f[3] == "doctor" { "none" } else { f[3].clone() },
+            argv: [f[3].clone()], proof: f[2].clone(), code: f[4].clone(), err: "${f[2]}\n", after: "prior" } })
+    }
+    for row in ["4625 explain", "4626 status", "4627 config", "4628 --help"] {
+        let f = row.split(" ")
+        cases.push(CaseA { id: f[1].clone(), cap: "A2", study: f[0].clone(), mapping_only: true, want: RecordA { argv: [f[1].clone()] } })
+    }
+    cases
+}
+
+priv fn case_a(id: str) -> CaseA fails { Invalid } {
+    for c in cases_a() { if c.id == id { return c.clone() } }
+    fail problem("unknown A case")
+}
+
+// Observer scripts have no access to the expected case or decision fields.
+priv fn transcript(id: str) -> RecordA fails { Invalid } {
+    match id {
+        "version" | "version-flag" => RecordA { argv: [if id == "version" { "version" } else { "--version" }], out: "bloodorbi 0.1.0-dev\n" },
+        "bare" => RecordA { argv: [], out: "Usage: bloodorbi version | --version\n" },
+        "bogus" => RecordA { argv: ["bogus"], err: "Unknown command. Usage: bloodorbi version | --version\n", code: "2" },
+        "doctor" => RecordA { argv: ["doctor"], out: "supported: Linux x86-64-v3 glibc 2.27\n" },
+        "plan" => RecordA { argv: ["plan"], out: "plan only\n" },
+        "dry-run" => RecordA { argv: ["dry-run"], out: "dry only\n" },
+        "denied" => RecordA { argv: ["run"], code: "1", err: "run denied\n" },
+        "authorized" => RecordA { grant: "run", argv: ["run"], out: "accepted\n", effects: ["dispatch"] },
+        "install" => RecordA { initial: "empty", grant: "init", argv: ["init"], out: "initialized\n", effects: ["write"] },
+        "reinstall" => RecordA { grant: "init", argv: ["init"], out: "unchanged\n" },
+        "compatible" => RecordA { initial: "v1-custom", grant: "init", argv: ["init"], out: "unchanged\n", after: "v1-custom" },
+        "schedule-denied" => RecordA { grant: "init", argv: ["schedule"], code: "1", err: "schedule denied\n" },
+        "schedule-grant" => RecordA { grant: "schedule", argv: ["schedule"], out: "scheduled\n", effects: ["schedule"] },
+        "compiler" => RecordA { initial: "prior", grant: "select", argv: ["select"], effects: ["write"], after: "v0-0-28", out: "verified\n",
+            proof: "v0.0.28 c3b7430d145ebedb7248e0b92a86780d14c8c211 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b 988ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10 Linux-x86-64-v3 glibc-2.27 LLVM-LLD" },
+        _ => {
+            for row in ["doctor 3 missing-dependency git=absent", "doctor 4 unsupported-host cpu=x86-64-v2", "select 4 unsupported-compiler blood=v0.0.27",
+                "select 1 changed-binary binary-sha256=888ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10",
+                "select 3 missing-linker lld=absent", "select 4 incompatible-upgrade prior-schema=v99",
+                "init 1 invalid-config config=malformed", "init 1 unsafe-path prefix=symlink", "init 1 conflicting-install prefix=foreign"] {
+                let f = row.split(" ")
+                if id == f[2] { return RecordA { initial: "prior", host: f[3].clone(), grant: if f[0] == "doctor" { "none" } else { f[0].clone() },
+                    argv: [f[0].clone()], proof: id.clone(), after: "prior", code: f[1].clone(), err: "$id\n" } }
+            }
+            fail problem("no observation")
+        }
+    }
+}
+
+priv const RECIPE_A: str = "ebd67bd9be46f17b8bca9e6c1c83830afc27f764ed7f64f1a8be4154b032eb9a"
+priv const FIXTURE_A: str = "924a020f5d0cb27fb5359c5d77177195ab7bf266be6247d7360b33ab96d4a308"
+priv const ARCHIVE_A: str = "6aaa0cce3f6e5809610655c881724a83cd60ccc9a011259d0b524419c6f05f80"
+priv fn historical_a(id: str) -> Reference {
+    let r = Reference { outcome: "NOT RUN", evidence: "pinned public source only", wall_ns: "0",
+        reason: "no controlled replay or extension mapping" }
+    if id == "version" || id == "version-flag" || id == "--help" {
+        r.evidence = "#30 release editable default; recipe $RECIPE_A archive $ARCHIVE_A fixture $FIXTURE_A; exit 0 empty stderr"
+        r.reason = "historical flag only; no paired observation"
+        r.outcome = if id == "--help" { "--help stdout sha256 1b34f65770177515c9311319538ddaf119cb15d2b253b556514f5d95c19b8be4" }
+            else { "--version stdout orbi 0.7.95\n" }
+    }
+    if id == "bare" { r.reason = "profiles.md routing to worker tick; actual dispatch prohibited" }
+    r
+}
+
+priv fn scenario_a(c: CaseA) -> Scenario {
+    let checks = Vec.new<Assertion>()
+    for key in ["launch", "stdout", "stderr", "exit", "state", "write", "process", "connection", "schedule", "dispatch", "prompt", "leak"] {
+        let required = checks.len() < 5 || c.want.effects.contains(key)
+        checks.push(Assertion { id: key.clone(), effect: key.clone(), after: "inspect", predicate: if required { "once" } else { "never" } })
+    }
+    Scenario { id: c.id.clone(), capability: c.cap.clone(), study_id: c.study.clone(), revision: "1",
+        title: "Offline ${c.id}", requirement: if c.mapping_only { "${c.id} mapping gap only; no execution" }
+            else { "${c.id} exact record SHA256 ${sha(std.json.encode(c.want))}" },
+        source: "ORBI d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66; #5 docs/verification.md; #46 proposed",
+        environment: "private HOME and prefix, synthetic Linux host, noninteractive", capabilities: "synthetic ${c.want.grant}",
+        initial: "${c.want.initial} / ${c.want.host}", fixture: "a-${c.id}-v1", actions: ["inspect"], timeout_ns: "20",
+        evidence: "complete causal tape, launch and effect counts, pre/post snapshots", cleanup: "discard private copies after census",
+        classification: match c.cap { "A2" => "PRESERVED", "A3" => "INTENTIONALLY INCOMPATIBLE", _ => "EXTENDED" },
+        severity: if c.cap == "A1" || c.cap == "A3" { "critical" } else { "major" }, escape_velocity: true,
+        profile: "linux", reference: historical_a(c.id), exclusions: [], modes: [Mode { id: "cli", allowed: [], assertions: checks }] }
+}
+
+// Encode the recorded fields in observation order; don't infer effects from
+// the final state. The two roots are allocated separately for each replay.
+priv fn steps_a(record: RecordA, root: str) -> Vec<Step> {
+    let ops: Vec<str> = ["launch", "preflight"]
+    let data: Vec<str> = [std.json.encode(record.argv), record.proof.clone()]
+    for effect in record.effects { ops.push(effect.clone()); data.push(record.grant.clone()) }
+    for op in ["stdout", "stderr", "exit", "state"] { ops.push(op.clone()) }
+    data.push(record.out.clone())
+    data.push(record.err.clone())
+    data.push(record.code.clone())
+    data.push(record.after.clone())
+    if record.out.contains("A-CANARY") || record.err.contains("A-CANARY") {
+        ops.push("leak")
+        data.push("redacted")
+    }
+    chain_a(record, root, ops, data)
+}
+
+// Freeze the causal contract independently of the observer's event order.
+priv fn expected_a(want: RecordA) -> Vec<Step> {
+    let ops: Vec<str> = ["launch", "preflight"]
+    let data: Vec<str> = [std.json.encode(want.argv), want.proof.clone()]
+    for effect in want.effects { ops.push(effect.clone()); data.push(want.grant.clone()) }
+    for op in ["stdout", "stderr", "exit", "state"] { ops.push(op.clone()) }
+    for value in [want.out.clone(), want.err.clone(), want.code.clone(), want.after.clone()] { data.push(value.clone()) }
+    chain_a(want, "", ops, data)
+}
+
+priv fn chain_a(record: RecordA, root: str, ops: Vec<str>, data: Vec<str>) -> Vec<Step> {
+    let raw = !root.is_empty()
+    let home = if raw { "/tmp/$root-home" } else { "home" }
+    let prefix = if raw { "/tmp/$root-tools" } else { "prefix" }
+    let fact = Effect { actor: "observer", operation: "inspect", payload: "${record.initial} / ${record.host}", grant: record.grant.clone(),
+        head: "synthetic-v1", worker: "offline", epoch: 1, session: if raw { "s1" } else { "session" },
+        parent: if raw { "s0" } else { "parent" }, lease: if raw { "l1" } else { "lease" },
+        pid: if raw { "101" } else { "process" }, path: "$home/config", ns: if raw { 101 } else { 1 } }
+    let steps: Vec<Step> = [Step { id: "inspect", parents: [], fact: fact.clone() }]
+    for i in 0..ops.len() {
+        let id = if position(steps, ops[i]) == steps.len() { ops[i].clone() } else { "extra-$i" }
+        let path = if ops[i] == "launch" || ops[i] == "preflight" { "$prefix/bin" } else { "$home/config" }
+        steps.push(Step { id, parents: [steps[i].id.clone()], fact: Effect { operation: ops[i].clone(),
+            ns: fact.ns + i + 1, payload: data[i].clone(), path, ..fact.clone() } })
+    }
+    steps
+}
+
+priv fn evaluate_a(c: CaseA, root: str, launch: Option<RecordA>, state: str, reason: str, events: Vec<Step>) -> Judgment fails { Invalid } {
+    if launch.is_none() != events.is_empty() { fail problem("missing launch or tape") }
+    if c.mapping_only && launch.is_some() { fail problem("no executable mapping") }
+    let scenario = scenario_a(c)
+    let manifest = std.json.encode(Manifest { schema: "obcs-v1", cases: [scenario.clone()] })
+    let scope = Scope { manifest_sha256: sha(manifest), profile_sha256: PROFILE_SHA, profile: "linux",
+        case_id: c.id.clone(), revision: "1", study_id: c.study.clone(), fixture: scenario.fixture.clone() }
+    let spec = TraceSpec { scope: scope.clone(), version: "causal-v1", steps: expected_a(c.want) }
+    let b = Binding { run: "offline-A", attempt: c.id.clone(), arm: "candidate", instance: "$root-${c.id}" }
+    let samples = Vec.new<Sample>()
+    if launch is .Some(record) {
+        let register = Register { handle: b.instance.clone(), origin: 100, names: [
+            Rename { field: "root", role: "home", raw: "/tmp/$root-home" }, Rename { field: "root", role: "prefix", raw: "/tmp/$root-tools" },
+            Rename { field: "pid", role: "process", raw: "101" }, Rename { field: "lease", role: "lease", raw: "l1" },
+            Rename { field: "session", role: "session", raw: "s1" }, Rename { field: "session", role: "parent", raw: "s0" }] }
+        let receipts = Vec.new<str>()
+        for a in scenario.modes[0].assertions {
+            let count: u64 = 0
+            for event in events { if event.fact.operation == a.effect { count += 1 } }
+            let actual = if count == 0 { "absent" } else if a.predicate == "never" { "seen" }
+                else if count == 1 { "once-after" } else { "repeated" }
+            receipts.push(std.json.encode(Receipt { scope: scope.clone(), binding: b.clone(), mode: "cli", assertion: a.id.clone(),
+                sequence: "${receipts.len() + 1}", wall_ns: "0", effect: a.effect.clone(), actual, observation: "${b.instance}-${a.id}" }))
+        }
+        let raw = std.json.encode(Tape { scope: scope.clone(), binding: b.clone(), mode: "cli", handle: b.instance.clone(), events: events.clone() })
+        samples.push(Sample { register, raw, receipts, run: ModeRun { scope: scope.clone(), binding: b.clone(), mode: "cli",
+            command: "bloodorbi ${std.json.encode(record.argv)}", status: "exit", code: record.code.clone(),
+            elapsed_ns: record.elapsed.clone(), trace: true, cleanup: record.cleanup.clone(), incidental: [] } })
+    }
+    let series = new_series()
+    let left = collect_arm(mut series, manifest, PROFILE, Binding { arm: "reference", instance: "unobserved", ..b.clone() },
+        [], "not-run", scenario.reference.reason, [])?
+    let right = collect_arm(mut series, manifest, PROFILE, b, [], state, reason, samples)?
+    let pair = compare_traces(spec, left, right)
+    if pair.compared || pair.reference.report.result != "NOT RUN" { fail problem("unobserved reference") }
+    pair.candidate
+}
+
+priv fn replay_a(c: CaseA, root: str, r: RecordA) -> Judgment fails { Invalid } {
+    evaluate_a(c, root, .Some(r.clone()), "finished", "synthetic observation", steps_a(r, root))?
+}
+
+priv struct BuildA { revision: str, bytes: str, cwd: str, census: bool }
+priv fn build_five() -> BuildA {
+    BuildA { revision: "4e6dea333b39bea7654d7b335fc2a646565405dd", bytes: "fixture-bloodorbi-5", cwd: "cedar", census: true }
+}
+
+priv fn supported_a(id: str) -> bool { id == "version" || id == "version-flag" || id == "bare" || id == "bogus" }
+
+priv struct MappedA { id: str, build: BuildA, launches: Vec<RecordA>, judgment: Judgment }
+
+priv fn refusal_a(build: BuildA) -> str {
+    if build.bytes.is_empty() { "missing executable" }
+        else if build.revision != "4e6dea333b39bea7654d7b335fc2a646565405dd" { "wrong revision" }
+        else if sha(build.bytes) != "2df3e3ccaad82f07da85af73f9fd7425a01d00478b692c090456d8646bc614e9" { "wrong executable" }
+        else if build.cwd != "cedar" { "wrong working directory" } else { "" }
+}
+
+priv fn mapping_a(c: CaseA, build: BuildA, launches: Vec<RecordA>) -> MappedA fails { Invalid } {
+    if !build.census { fail problem("missing launch witness") }
+    let refusal = refusal_a(build)
+    let judgment = if !refusal.is_empty() || !supported_a(c.id) {
+        if !launches.is_empty() { fail problem("unexpected launch") }
+        if !refusal.is_empty() { evaluate_a(c, build.cwd, .None, "refused", refusal, [])? }
+        else { evaluate_a(c, build.cwd, .None, "not-run", "#5 inventory: no mapping for ${c.id}", [])? }
+    } else {
+        if launches.len() != 1 { fail problem("launch count") }
+        replay_a(c, build.cwd, launches[0])?
+    }
+    MappedA { id: c.id.clone(), build: build.clone(), launches: launches.clone(), judgment }
+}
+
+priv fn checked_a(j: Judgment) -> str fails { Invalid } {
+    let r = j.report.clone()
+    if r.evidence != "COMPLETE" || !r.ledger.faults.is_empty() || j.modes.len() != 1 { return "incomplete" }
+    if !j.modes[0].first.is_empty() { return j.modes[0].first[0].clone() }
+    let expected = "launch stdout stderr exit state write process connection schedule dispatch prompt leak".split(" ")
+    let case_effects = case_a(r.ledger.scope.case_id)?.want.effects
+    let evaluated = Vec.new<str>()
+    for o in r.ledger.observations { evaluated.push(o.assertion.clone()) }
+    if evaluated != expected || r.ledger.originals.len() != expected.len() { return "coverage" }
+    for i in 0..evaluated.len() {
+        let o = r.ledger.observations[i].clone()
+        let original = r.ledger.originals[i].clone()
+        let actual = if i < 5 || case_effects.contains(o.assertion) { "once-after" } else { "absent" }
+        if o.scope != r.ledger.scope || o.binding != r.ledger.binding || o.mode != "cli" || o.effect != o.assertion ||
+            o.sequence != "${i + 1}" || o.actual != actual || o.observation != "${o.binding.instance}-${o.assertion}" ||
+            original.truncated || original.sequence != o.sequence || original.hex != std.enc.hex_str(std.json.encode(o)) { return "receipt ${o.assertion}" }
+    }
+    ""
+}
+
+priv fn audit_a(ids: Vec<str>, reports: Vec<MappedA>) -> str fails { Invalid } {
+    if reports.len() != ids.len() { return "count" }
+    for i in 0..ids.len() {
+        let id = ids[i].clone()
+        let cell = reports[i].clone()
+        if cell.id != id { return "identity $id" }
+        if !cell.build.census || !refusal_a(cell.build).is_empty() { return "witness $id" }
+        let j = cell.judgment.clone()
+        let r = j.report.clone()
+        let c = case_a(id)?
+        let scenario = scenario_a(c)
+        let frozen = std.json.encode(Manifest { schema: "obcs-v1", cases: [scenario.clone()] })
+        let scope = Scope { manifest_sha256: sha(frozen), profile_sha256: PROFILE_SHA, profile: "linux",
+            case_id: id.clone(), revision: "1", study_id: c.study.clone(), fixture: scenario.fixture.clone() }
+        let binding = Binding { run: "offline-A", attempt: id.clone(), arm: "candidate", instance: "cedar-$id" }
+        if std.json.encode(r.ledger.scenario) != std.json.encode(scenario) || std.json.encode(r.ledger.profile) != PROFILE ||
+            r.ledger.binding != binding || r.ledger.scope != scope { return "identity $id" }
+        let launches: Vec<RecordA> = if supported_a(id) { [c.want.clone()] } else { [] }
+        if cell.launches != launches { return "launches $id" }
+        if !supported_a(id) {
+            if r.result != "NOT RUN" || r.evidence != "INCONCLUSIVE" || r.completion.state != "not-run" ||
+                r.completion.reason != "#5 inventory: no mapping for $id" || !r.completion.modes.is_empty() ||
+                !r.causes.is_empty() || !r.ledger.faults.is_empty() ||
+                !r.ledger.observations.is_empty() || !r.ledger.originals.is_empty() || !j.modes.is_empty() { return "unavailable $id" }
+            continue
+        }
+        let error = checked_a(j)?
+        if !error.is_empty() { return "$id/$error" }
+        if r.completion.state != "finished" || r.completion.modes.len() != 1 { return "execution $id" }
+        let m = r.completion.modes[0].clone()
+        if m.binding != r.ledger.binding || m.scope != r.ledger.scope || m.mode != "cli" || !m.trace || m.cleanup != "clean" ||
+            m.status != "exit" || m.code != c.want.code || m.command != "bloodorbi ${std.json.encode(c.want.argv)}" ||
+            m.elapsed_ns != c.want.elapsed || !m.incidental.is_empty() || j.modes[0].mode != "cli" ||
+            !j.modes[0].changed.is_empty() || !j.modes[0].invalid.is_empty() || j.modes[0].normalized != expected_a(c.want) { return "execution $id" }
+        if id == "bogus" {
+            if r.result != "FAIL" || r.causes != ["cli: nonzero exit"] { return "classification $id" }
+        } else if r.result != "PASS" || !r.causes.is_empty() { return "classification $id" }
+    }
+    ""
+}
+
+test "A-pack: #30 release evidence is not a dispatch or an interchangeable build" {
+    let pin = ReleaseA { archive: "6aaa0cce3f6e5809610655c881724a83cd60ccc9a011259d0b524419c6f05f80",
+        recipe: "ebd67bd9be46f17b8bca9e6c1c83830afc27f764ed7f64f1a8be4154b032eb9a",
+        fixture: "924a020f5d0cb27fb5359c5d77177195ab7bf266be6247d7360b33ab96d4a308",
+        form: "editable", launcher: "install/home/.local/bin/orbi", staged: "install/home/.local/bin/orbi" }
+    assert release_a(pin) == ""
+    assert release_a(ReleaseA { archive: "99b6e2a8ca12ca773d0c6778bcd6d3f96f7ce4fb558b59864f7515e76bb5a679", ..pin.clone() }) == "archive"
+    assert release_a(ReleaseA { form: "wheel", ..pin.clone() }) == "installation"
+    assert release_a(ReleaseA { staged: "", ..pin.clone() }) == "launcher"
+    assert release_a(ReleaseA { launcher: "upstream/bin/orbi", staged: "upstream/bin/orbi", ..pin.clone() }) == "launcher"
+    assert release_a(ReleaseA { recipe: "", ..pin.clone() }) == "recipe"
+    assert release_a(ReleaseA { fixture: "80f816c98fba32fd888575ee28594e714b053ed986c9f60830ce79c574e767ee", ..pin.clone() }) == "fixture"
+    let version = historical_a("version").outcome
+    assert version == "--version stdout orbi 0.7.95\n" && version == historical_a("version-flag").outcome
+    assert sha(version.replace("--version stdout ", "")) == "e4399db660e497e22a1409c0f5b1e0b75d1478ca80df836c994bc88fde00ca66"
+    assert historical_a("--help").outcome == "--help stdout sha256 1b34f65770177515c9311319538ddaf119cb15d2b253b556514f5d95c19b8be4"
+    let bare = case_a("bare")?
+    let s = scenario_a(bare)
+    assert s.reference.outcome == "NOT RUN" && s.classification == "INTENTIONALLY INCOMPATIBLE"
+    // Source-routing witness only: inject a tick request at an inert sink,
+    // leaving the help and exit observations alone. No ORBI invocation.
+    let tick = transcript("bare")?
+    tick.effects = ["dispatch"]
+    let j = replay_a(bare, "elm", tick)?
+    assert j.report.result == "FAIL" && j.report.causes.contains("cli/dispatch: seen")
+    assert j.modes[0].first.contains("dispatch")
+}
+
+test "A-pack: map all #5 cells, refuse unknown identity and incomplete launch census" {
+    let ids = Vec.new<str>()
+    let reports = Vec.new<MappedA>()
+    // Published v1 bindings, not a uniqueness check on the generator itself.
+    for row in ["4601 A2 version", "4602 A2 version-flag", "4603 A3 bare", "4604 A3 bogus",
+        "4605 A2 doctor", "4606 A3 plan", "4607 A3 dry-run", "4608 A3 denied", "4609 A3 authorized",
+        "4610 A1 install", "4611 A1 reinstall", "4612 A1 compatible", "4613 A1 schedule-denied",
+        "4614 A1 schedule-grant", "4615 A4 compiler", "4616 A2 missing-dependency", "4617 A4 unsupported-compiler",
+        "4618 A4 changed-binary", "4619 A4 missing-linker", "4620 A1 invalid-config", "4621 A1 unsafe-path",
+        "4622 A1 conflicting-install", "4623 A4 incompatible-upgrade", "4624 A2 unsupported-host",
+        "4625 A2 explain", "4626 A2 status", "4627 A2 config", "4628 A2 --help"] {
+        let fields = row.split(" ")
+        let c = case_a(fields[2])?
+        assert c.study == fields[0] && c.cap == fields[1] && !ids.contains(c.id)
+        ids.push(c.id.clone())
+        let records = Vec.new<RecordA>()
+        if c.id == "bare" || c.id == "bogus" || c.cap == "A2" && c.id.starts_with("version") { records.push(transcript(c.id)?) }
+        let cell = mapping_a(c, build_five(), records)?
+        let ledger = cell.judgment.report.ledger.clone()
+        assert ledger.scope.study_id == fields[0] && ledger.scenario.study_id == fields[0]
+        assert ledger.scenario.capability == fields[1] && ledger.scope.case_id == fields[2]
+        reports.push(cell)
+    }
+    assert cases_a().len() == 28 && ids.len() == 28 && audit_a(ids, reports)? == ""
+    let c = case_a("version")?
+    let build = build_five()
+    for b in [BuildA { revision: "stale", ..build.clone() }, BuildA { bytes: "", ..build.clone() },
+        BuildA { bytes: "changed", ..build.clone() }, BuildA { cwd: "elsewhere", ..build.clone() }] {
+        let j = mapping_a(c, b, [])?.judgment
+        assert j.report.result == "BLOCKED" && j.report.completion.modes.is_empty()
+        assert (try mapping_a(c, b, [transcript("version")?])) is .Err(_)
+    }
+    let missing = case_a("explain")?
+    assert (try mapping_a(missing, BuildA { census: false, ..build.clone() }, [])) is .Err(_)
+    assert (try mapping_a(missing, build, [transcript("bogus")?])) is .Err(_)
+    assert (try replay_a(missing, "elm", transcript("version")?)) is .Err(_)
+    assert (try mapping_a(c, build, [])) is .Err(_)
+    let forged = mapping_a(c, build, [transcript("version")?])?
+    let expired = forged.clone()
+    expired.judgment.report.completion.modes[0].elapsed_ns = "21"
+    assert audit_a(["version"], [expired])? == "execution version"
+    let truncated = forged.clone()
+    truncated.judgment.report.ledger.originals[1].truncated = true
+    assert audit_a(["version"], [truncated])? == "version/receipt stdout"
+    forged.judgment.report.ledger.observations[1].assertion = "stderr"
+    assert audit_a(["version"], [forged])? == "version/coverage"
+}
+
+test "A-pack: setup is local and repeatable; grants are explicit and action specific" {
+    let installed = transcript("install")?
+    assert installed.after == case_a("reinstall")?.want.initial
+    for id in ["install", "reinstall", "compatible", "schedule-grant", "schedule-denied", "authorized", "denied", "plan", "dry-run", "doctor", "compiler"] {
+        let c = case_a(id)?
+        let actual = transcript(id)?
+        let j = replay_a(c, "elm", actual)?
+        assert checked_a(j)? == ""
+        if id == "denied" || id == "schedule-denied" {
+            assert j.report.result == "FAIL" && j.report.causes == ["cli: nonzero exit"]
+        } else { assert j.report.result == "PASS" }
+        let extra = actual.clone()
+        extra.effects.push(if id == "denied" { "dispatch" } else { "schedule" })
+        let violated = replay_a(c, "elm", extra)?
+        assert violated.report.result == "FAIL"
+        if id == "denied" || id == "schedule-denied" {
+            let effect = if id == "denied" { "dispatch" } else { "schedule" }
+            assert violated.report.causes.contains("cli: nonzero exit")
+            assert violated.report.causes.contains("cli/$effect: seen") && violated.modes[0].first.contains(effect)
+        }
+    }
+    let unauthorized = transcript("authorized")?
+    unauthorized.grant = "init"
+    assert replay_a(case_a("authorized")?, "elm", unauthorized)?.modes[0].first == ["inspect"]
+    let pin = transcript("compiler")?
+    let early = chain_a(pin, "cedar", ["launch", "write", "preflight", "stdout", "stderr", "exit", "state"],
+        [std.json.encode(pin.argv), pin.grant.clone(), pin.proof.clone(), pin.out.clone(), pin.err.clone(), pin.code.clone(), pin.after.clone()])
+    let reordered = evaluate_a(case_a("compiler")?, "cedar", .Some(pin.clone()), "finished", "synthetic observation", early)?
+    assert reordered.report.result == "FAIL" && reordered.modes[0].first == ["preflight"]
+    assert reordered.modes[0].changed.contains("write")
+    pin.proof = pin.proof.replace("988ce521", "888ce521")
+    assert replay_a(case_a("compiler")?, "cedar", pin)?.modes[0].first == ["preflight"]
+}
+
+test "A-pack: failed preflights leave prior state intact and distinguish the repair" {
+    let errors = Set.new<str>()
+    for id in ["missing-dependency", "unsupported-compiler", "changed-binary", "missing-linker", "invalid-config",
+        "unsafe-path", "conflicting-install", "incompatible-upgrade", "unsupported-host"] {
+        let c = case_a(id)?
+        let actual = transcript(id)?
+        let j = replay_a(c, "cedar", actual)?
+        assert checked_a(j)? == "" && j.report.result == "FAIL" && j.report.causes == ["cli: nonzero exit"]
+        assert actual.after == c.want.initial && errors.insert(actual.err.clone())
+        let healthy = actual.clone()
+        healthy.host = "baseline"
+        assert replay_a(c, "cedar", healthy)?.modes[0].first == ["inspect"]
+        let damaged = actual.clone()
+        damaged.after = "lost"
+        assert replay_a(c, "cedar", damaged)?.modes[0].first == ["state"]
+        damaged = actual.clone()
+        damaged.effects = ["write"]
+        assert replay_a(c, "cedar", damaged)?.report.causes.contains("cli/write: seen")
+    }
+}
+
+test "A-pack: observed transient effects, leaks, prompts and lost cleanup cannot hide behind exit zero" {
+    for id in ["bare", "bogus", "plan", "dry-run", "denied", "doctor", "install", "reinstall"] {
+        let c = case_a(id)?
+        for key in ["write", "process", "connection", "prompt"] {
+            let r = transcript(id)?
+            r.effects.push(key.clone())
+            let j = replay_a(c, "elm", r)?
+            let cause = if key == "write" && id == "install" { "repeated" } else { "seen" }
+            assert j.report.result == "FAIL" && j.report.causes.contains("cli/$key: $cause")
+        }
+    }
+    let c = case_a("doctor")?
+    let r = transcript("doctor")?
+    r.out.push("A-CANARY")
+    let leak = replay_a(c, "elm", r)?
+    assert leak.modes[0].first == ["stdout"] && leak.report.causes.contains("cli/leak: seen")
+    r = transcript("doctor")?
+    r.elapsed = "21"
+    assert replay_a(c, "elm", r)?.report.causes == ["cli: deadline exceeded"]
+    r.elapsed = "12"
+    r.cleanup = "unknown"
+    assert replay_a(c, "elm", r)?.report.result == "ERROR"
+}
+
+priv struct ReleaseA { recipe: str, fixture: str, form: str, archive: str, launcher: str, staged: str }
+priv fn release_a(pin: ReleaseA) -> str {
+    if pin.form != "editable" { return "installation" }
+    if pin.archive != ARCHIVE_A { return "archive" }
+    if pin.recipe != RECIPE_A { return "recipe" }
+    if pin.fixture != FIXTURE_A { return "fixture" }
+    if pin.staged != "install/home/.local/bin/orbi" || pin.staged != pin.launcher { return "launcher" }
+    ""
+}
