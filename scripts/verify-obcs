@@ -147,21 +147,36 @@ echo 'BEQP replay smoke passed'
 scratch=$(mktemp -d "$root/.orbi/fixture.XXXXXX")
 (
     cd "$scratch"
+    exact_fixture() {
+        printf '%s\n' "$1" >expected
+        cmp expected "$2"
+    }
+    success='Synthetic only: two roots cleaned; reference only; candidate NOT RUN; workloads=0'
+    # A matching line inside a larger transcript must fail the same oracle.
+    printf '%s\nextra\n' "$success" >extra
+    status=0
+    exact_fixture "$success" extra >difference 2>&1 || status=$?
+    test "$status" = 1
     refused_fixture() {
         status=0
         timeout 5 "$reader" fixture "$1" >out 2>err || status=$?
         test "$status" = 2 && test ! -s out || exit 1
-        grep -Fx "Fixture refused: $2; workloads=0" err
+        exact_fixture "Fixture refused: $2; workloads=0" err
     }
     refused_fixture live live_unavailable
     test ! -e fixture-v1
-    timeout 5 "$reader" fixture offline >out
-    grep -Fx 'Synthetic only: two roots cleaned; reference only; candidate NOT RUN; workloads=0' out
+    timeout 5 "$reader" fixture offline >out 2>err
+    test ! -s err
+    exact_fixture "$success" out
     test ! -e fixture-v1/reference
     test ! -e fixture-v1/candidate
     test "$(cat fixture-v1/sibling)" = untouched
     test -s fixture-v1/before.json
     test -s fixture-v1/teardown.json
+    test -s fixture-v1/reference.removed
+    test -s fixture-v1/candidate.removed
+    test ! -e fixture-v1/cleanup.pending
+    test ! -e fixture-v1/uncertain.json
     test -s fixture-v1/cleanup.json
     cp fixture-v1/cleanup.json saved
     refused_fixture live live_unavailable

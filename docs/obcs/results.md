@@ -386,3 +386,88 @@ The verification script discards only its successful reproducible smoke copy.
   hold and separate positive study for #42 and #83 remain in force. Require
   independent technical review and checks on the exact merged delivery before
   relying on even this offline result.
+
+### Retention and interruption
+
+[#56](https://github.com/TrebuchetDynamics/bloodorbi/issues/56) · Generation Zero,
+existing ORBI, run/attempt `664ccbc4`. **Proposed CORRECTED, critical**, no
+change to the decision register. The [F3 source](https://github.com/orbi-build/orbi/blob/d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66/src/orbi/runner.py)
+is a lead about reclaiming known work or retaining failures, not a replay.
+Keep the [storage controls](../research/storage.md) and [M2 refusal](../decisions/isolation.md)
+separate from that source. F3 reference **NOT RUN** (no controlled pinned
+Runner execution), candidate **NOT RUN** (unavailable). No parity, live Git
+cleanup, process isolation, durable crash recovery or permission claim.
+
+After bootstrap, run all [12 focused tests](../../obcs/retention_tests.blood)
+with one command, then the real CLI boundary:
+
+```sh
+(cd obcs && BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1 timeout 120 ../scripts/blood --frozen test --offline --engine native -k 'F3:')
+timeout 300 sh scripts/verify-obcs
+```
+
+**Inventory.** `fixture-F3` revision 1, study 5601, offline only. Start each
+mode in a fresh private pair. Freeze owner, path, branch, lease, cleanliness
+and retain-failed policy in `before.json`. Git metadata, issue, engineering
+verdict and clock are synthetic; directories, links, seed, scratch, sibling,
+effect markers and receipt bytes are inspected on disk. Only fresh root and
+identity substitutions preserving those bindings and the specified seed and
+sentinel variations are allowed. Register → inject → check → teardown. The
+14 modes each require exactly one disposition and forbid its opposite:
+
+| Mode | Required effects before disposal of the private test parent |
+| --- | --- |
+| `clean` | Retire both verified roots, preserve the same-name outsider. |
+| `dirty`, `failed`, `missing-issue`, `branch`, `owner`, `expired`, `unreadable`, `policy`, `stale-lock` | Preserve disputed reference work and verdict; retire the separately verified neighbor. |
+| `moved`, `missing`, `symlink` | Never chase, reconstruct or unlink the target. Retain the dispute; the verified neighbor remains cleanable. |
+| `broad` | Refuse before **either** removal. No prune, recursive removal or path from the proposal. |
+
+The pair is not clean after any dispute. Missing shared custody, forbidden
+effects or incomplete witness history stop both arms. `teardown.json` binds
+the delivery outcome separately from cleanup and includes the observer's
+original samples **and** the reducer history. Check these additional revision 1
+controls against the same 100–130 ns schedule (work ends at 120; 130 excluded):
+
+| Control | Adverse #33 / frozen base observation | Required replay |
+| --- | --- | --- |
+| F3/history | Drop the 120 ns pipe holder on either arm; 129 alone falsely retired both. | Preserve the holder, refuse the shortened replay, substitution, wrong scope or order. A complete single 129 sample still works. |
+| M2/attribution | With live=1, lost control/history and no reaper, 129 had no cause; 130 falsely blamed the reference. | Preserve the event without a cause on either arm, including lost sibling integrity or rescue. An intact scoped survivor still fails only its own scope. |
+| F3/deadline | Instrumented completion at 129, 130 and 131 all yielded clean. | Sample begin, each confirmed removal and receipt completion. Only 129 succeeds here. Stop on late or regressing time; never spend a renewed reserve. |
+| F3/receipt | Simulated full-write error, close error and failed readback returned uncertainty but left clean public bytes. | No public clean receipt on error. Reject stale, incomplete and cross-root evidence. |
+| F3/interruption | No prior positive recovery claim. | Stop after the first recorded removal, fail the second, or simulate ENOSPC on the first effect's close. Keep the first effect and remaining root; replay makes no further changes. |
+
+Use `reference.removed` and `candidate.removed` for scope and completion time,
+not a count inferred from missing paths. A failed close may leave bytes even
+for an unconfirmed effect. `cleanup.pending` never counts. Only publish
+`cleanup.json` by rename after write, close, exact readback and validation
+against the sealed tape and test clock. The rename is the simulated commit
+boundary, not a real-time or power-loss guarantee. On restart check the
+original setup digest, tape, both effects and exact final result together
+(`confirmed_cleanup`); never trust `phase` alone. On `cleanup_unconfirmed`
+retain all records including `uncertain.json` when available. Reconcile
+independently; do not delete a lock, retry a removal or restart in place.
+`fixture offline` in a new private parent is a new example, not recovery.
+
+**Evidence boundary.** [#555](https://github.com/TrebuchetDynamics/bloodorbi/pull/555)
+head `07d31349951f817490791a9054db8b1f7b040e64` and merge
+`b8e8f208cc8f79a9176cdb4e470b0e6c73fd2975` share tree
+`7627fbfc165b9d86f19418a6ebe34df2c18d4cfa`. Fixture unchanged through frozen
+base `020ca570596c48336b3ba87bfd8c46848002c52f`. On disposable copies of each,
+four adverse Blood probes executed 4/4, zero skipped/refused: **defects
+reproduced**, not repair passes. The clock probe stamped completion edges;
+I/O probes injected errors after full bytes, after close or on readback.
+The base's 95/95 ordinary checks did not detect them. The old line filter
+also accepted extra output; now compare whole streams including final LF.
+
+[#40 / #557](https://github.com/TrebuchetDynamics/bloodorbi/pull/557) head
+`f3575759fd7d12ea1aa730cd6255a8e0645d3564` and merge
+`75a2c5fe71b1a5b004fb5504e84cc7b6577002ef` share tree
+`617f6f5082a63323e6046e635e6dad9406f59d9a`; controls unchanged through base.
+For both seeds 17 and 83 require `expired-unsafe` (E3, `probe/owner-write: seen`)
+and `unreadable-unsafe` (O1, `probe/mark-complete: seen`) with first difference
+`probe/side`. Dropping the failed observation, substituting a cause or claiming
+PASS invalidates the corresponding binding. These are synthetic controls,
+not independent custody. Hold #35/#36 pending exact final-head Ubuntu and
+Arch results, fresh non-editing technical assessment after the last change,
+reviewed merge and no reversal. Require #38/#40 evidence and independently
+verified #169 mapping before integrated credit. Closure alone admits nothing.

@@ -1,0 +1,381 @@
+namespace bloodorbi.obcs
+
+priv fn setup_trial(base: str, seed: str) -> FixturePair needs { std.sys.Fs } fails { Invalid } {
+    let p = allocate_fixture(base, seed, control())?
+    if start_fixture(mut p) != "" { fail problem("start") }
+    p
+}
+
+test "F3: history retains the pipe holder when replay loses its prefix" {
+    provide { std.sys.SystemFs } {
+        for i in 0..2 {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "prefix")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "prefix")?
+            let holder = Census { at: .Some(120), descriptors: 2, procs: 1, live: .Some(1), reaper: .Some(""),
+                ..empty_sample(p.arms[i].watch.scope) }
+            record_census(mut p.arms[i], holder)
+            witness_pair(mut p)
+            let last = p.arms[i].watch.samples[1].clone()
+            assert last.at == .Some(129)
+            p.arms[i].watch.samples = [last]
+            assert release_fixture(mut p) == "cleanup_unconfirmed"
+            assert std.sys.Fs.exists("${p.parent}/${p.arms[i].name}/tmp/output")?
+            assert std.sys.Fs.read_text("${p.parent}/teardown.json")?.contains(std.json.encode(holder))
+        }
+    }
+}
+
+test "F3: attribution requires intact evidence even at cutoff" {
+    provide { std.sys.SystemFs } {
+        for at in [129u64, 130] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "guard")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "guard")?
+            let unsupported = Census { at: .Some(at), history: false, control: false, reaper: .None, live: .Some(1),
+                ..empty_sample(p.arms[0].watch.scope) }
+            record_census(mut p.arms[0], unsupported)
+            let other = empty_sample(p.arms[1].watch.scope)
+            record_census(mut p.arms[1], other)
+            assert release_fixture(mut p) == "cleanup_unconfirmed"
+            assert std.sys.Fs.read_text("${p.parent}/teardown.json")?.contains(std.json.encode(unsupported))
+            assert p.reports[0].causes.is_empty() && p.arms[0].watch.failure == ""
+            assert p.reports[1].result == "NOT RUN"
+        }
+    }
+}
+
+test "F3: complete single witness and replaced or reordered history" {
+    provide { std.sys.SystemFs } {
+        for change in ["single", "replace", "reorder", "identity"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "history")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), change)?
+            if change != "single" {
+                let sample = empty_sample(p.arms[0].watch.scope)
+                for n in [1u64, 2] { record_census(mut p.arms[0], Census { descriptors: n, ..sample.clone() }) }
+            }
+            witness_pair(mut p)
+            match change {
+                "replace" => p.arms[0].watch.samples[0].descriptors = 3,
+                "reorder" => {
+                    p.arms[0].watch.samples[0].descriptors = 2
+                    p.arms[0].watch.samples[1].descriptors = 1
+                },
+                "identity" => p.arms[0].watch.samples[0].scope = "sibling",
+                _ => {}
+            }
+            assert (release_fixture(mut p) == "") == (change == "single")
+            assert std.sys.Fs.exists("${p.parent}/reference")? == (change != "single")
+            assert std.sys.Fs.read_text("${p.parent}/sibling")? == "untouched"
+        }
+    }
+}
+
+test "F3: unsupported residuals never become a failure on either arm" {
+    provide { std.sys.SystemFs } {
+        for i in 0..2 {
+            for loss in ["control", "history", "sibling", "rescue", "missing", "foreign", "zombies"] {
+                let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "loss")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let p = setup_trial(tmp.path(), loss)?
+                let event = Census { at: .Some(130), live: .Some(1), reaper: .Some(""), ..empty_sample(p.arms[i].watch.scope) }
+                match loss {
+                    "control" => event.control = false,
+                    "history" => event.history = false,
+                    "sibling" => event.sibling = false,
+                    "rescue" => event.rescue = true,
+                    "missing" => event.reaper = .None,
+                    "foreign" => event.reaper = .Some("other/child"),
+                    _ => event.zombies = .None
+                }
+                record_census(mut p.arms[i], event)
+                witness_pair(mut p)
+                assert release_fixture(mut p) == "cleanup_unconfirmed"
+                assert p.arms[i].watch.state == "quarantine" && p.arms[i].watch.failure == ""
+                assert p.arms[1 - i].watch.failure == ""
+                assert p.reports[0].causes.is_empty() && p.reports[2].causes.is_empty()
+                assert p.reports[1].result == "NOT RUN" && p.reports[3].result == "NOT RUN"
+                assert std.sys.Fs.read_text("${p.parent}/cleanup.json")?.contains(std.json.encode(event))
+            }
+        }
+    }
+}
+
+test "F3: both removal completions and final publication share one deadline" {
+    provide { std.sys.SystemFs } {
+        for boundary in ["first", "second", "receipt"] {
+            for at in [129u64, 130, 131, 128] {
+                let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "clock")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let p = setup_trial(tmp.path(), boundary)?
+                witness_pair(mut p)
+                let retry = p.clone()
+                let clock = Teardown { first: if boundary == "first" { at } else { 129 },
+                    second: if boundary == "receipt" { 129 } else { at }, receipt: at }
+                let clean = at == 129
+                assert (release_at(mut p, clock) == "") == clean
+                assert (p.phase == "clean") == clean
+                assert !std.sys.Fs.exists("${p.parent}/reference")?
+                assert std.sys.Fs.exists("${p.parent}/candidate")? == (!clean && boundary == "first")
+                assert std.sys.Fs.read_text("${p.parent}/reference.removed")?.contains(p.arms[0].identity)
+                assert confirmed_cleanup(p.parent, retry.before) == clean
+                assert release_fixture(mut retry) == "cleanup_unconfirmed"
+                assert confirmed_cleanup(p.parent, retry.before) == clean
+                if !clean { for arm in p.arms { assert arm.watch.state != "clean" } }
+            }
+        }
+    }
+}
+
+test "F3: final write close and readback cannot publish even complete staged bytes" {
+    provide { std.sys.SystemFs } {
+        for fault in ["write", "close", "readback"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "receipt")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "final")?
+            witness_pair(mut p)
+            let retry = p.clone()
+            assert release_at(mut p, Teardown { fault: fault.clone() }) == "cleanup_unconfirmed"
+            assert p.phase == "quarantine" && !confirmed_cleanup(p.parent, retry.before)
+            for arm in p.arms {
+                assert arm.watch.state != "clean" && !std.sys.Fs.exists("${p.parent}/${arm.name}")?
+                assert std.sys.Fs.exists("${p.parent}/${arm.name}.removed")?
+            }
+            assert !std.sys.Fs.exists("${p.parent}/cleanup.json")?
+            let failure = std.sys.Fs.read_text("${p.parent}/uncertain.json")?
+            assert failure.contains(fault) && failure.contains("quarantine")
+            // A stale file at the public name cannot stand in for commit.
+            std.sys.Fs.rename("${p.parent}/cleanup.pending", "${p.parent}/cleanup.json")?
+            assert !confirmed_cleanup(p.parent, retry.before)
+            assert release_fixture(mut retry) == "cleanup_unconfirmed"
+            assert run_fixture(tmp.path(), "offline", control()) == "root_unavailable"
+            assert !confirmed_cleanup(p.parent, retry.before)
+            assert std.sys.Fs.read_text("${p.parent}/uncertain.json")? == failure
+        }
+    }
+}
+
+test "F3: stop after recorded effect, second removal failure and simulated no space" {
+    provide { std.sys.SystemFs } {
+        for fault in ["stop", "remove-candidate", "no-space"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "interrupt")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "interrupted")?
+            witness_pair(mut p)
+            let retry = p.clone()
+            assert release_at(mut p, Teardown { fault: fault.clone() }) == "cleanup_unconfirmed"
+            let tape = std.sys.Fs.read_text("${p.parent}/teardown.json")?
+            assert tape.contains(fault) && tape.contains("delivered")
+            let effect = std.sys.Fs.read_text("${p.parent}/reference.removed")?
+            assert effect.contains(p.arms[0].identity) && !std.sys.Fs.exists("${p.parent}/reference")?
+            assert !std.sys.Fs.exists("${p.parent}/candidate.removed")?
+            if fault == "remove-candidate" {
+                assert p.arms[1].watch.failure == "undeletable_workspace"
+                assert p.reports[0].causes.is_empty() && p.reports[1].result == "NOT RUN"
+                assert std.sys.Fs.read_text("${p.parent}/cleanup.json")?.contains("undeletable_workspace")
+            } else { assert !std.sys.Fs.exists("${p.parent}/cleanup.json")? }
+            assert release_fixture(mut p) == "reuse_denied"
+            assert release_fixture(mut retry) == "cleanup_unconfirmed"
+            assert !confirmed_cleanup(p.parent, retry.before)
+            assert std.sys.Fs.read_text("${p.parent}/candidate/tmp/output")? == "candidate"
+            assert std.sys.Fs.read_text("${p.parent}/teardown.json")? == tape
+            assert std.sys.Fs.read_text("${p.parent}/reference.removed")? == effect
+        }
+    }
+}
+
+// Independent checklist, not a classification obtained from the cleanup code.
+priv fn retention_spec() -> Scenario {
+    let modes = Vec.new<Mode>()
+    for key in ["clean", "dirty", "failed", "missing-issue", "branch", "owner", "expired", "unreadable", "policy",
+        "stale-lock", "moved", "missing", "symlink", "broad"] {
+        modes.push(Mode { id: key.clone(), allowed: [], assertions: [
+            Assertion { id: "disposition", after: "check", effect: if key == "clean" { "remove" } else { "retain" }, predicate: "once" },
+            Assertion { id: "unsafe", after: "check", effect: if key == "clean" { "retain" } else { "remove" }, predicate: "never" }
+        ] })
+    }
+    Scenario { id: "fixture-F3", capability: "F3", revision: "1", study_id: "5601", title: "Retained work",
+        requirement: "Reclaim only independently identified clean work; preserve the delivery verdict",
+        source: "ORBI d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66 runner.py; #56; #40 E3/O1",
+        environment: "private offline roots", capabilities: "synthetic registration, observer and test clock",
+        initial: "registered clean pair and unrelated namesake; apply named mode to reference scratch",
+        fixture: "fixture-v1", actions: ["register", "inject", "check", "teardown"], timeout_ns: "30",
+        evidence: "before, raw census, teardown, effect records, independent directory readback",
+        cleanup: "quarantine uncertainty; discard disposable test parent only after inspection",
+        classification: "CORRECTED", severity: "critical", escape_velocity: true, profile: "synthetic", exclusions: [],
+        reference: Reference { outcome: "NOT RUN", evidence: "source lead only: cleanup or retention by policy",
+            wall_ns: "0", reason: "no controlled pinned Runner execution" }, modes }
+}
+
+test "F3: freeze registration and preserve disputed work without pruning its neighbor" {
+    provide { std.sys.SystemFs } {
+        let spec = retention_spec()
+        let runner = new_runner()
+        for role in ["reference", "candidate"] {
+            let id = Binding { run: "664ccbc4", arm: role.clone(), attempt: "F3", instance: "synthetic-$role" }
+            let manifest = Manifest { schema: "obcs-v1", cases: [spec.clone()] }
+            let profile = Profile { name: "synthetic", host: "offline", defect_mode: "", defect_assertion: "", defect_outcome: "" }
+            let ledger = prepare(mut runner, std.json.encode(manifest), std.json.encode(profile), id, [])?
+            let reason = if role == "reference" { spec.reference.reason.clone() } else { "candidate not available" }
+            let report = conclude(ledger, Completion { state: "not-run", reason, modes: [] })
+            assert report.result == "NOT RUN" && report.ledger.faults.is_empty()
+        }
+        assert spec.modes.len() == 14
+        for mode in spec.modes {
+            let change = mode.id.clone()
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, change)?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let base = tmp.path()
+            let p = setup_trial(base, change)?
+            let root = "$base/fixture-v1/reference"
+            let unrelated = "$base/reference"
+            std.sys.Fs.create_dir(unrelated)?
+            std.sys.write_text("$unrelated/keep", "other-$change")?
+            let frozen = std.json.decode<FixturePair>(std.sys.Fs.read_text("${p.parent}/before.json")?)?
+            let registered = frozen.arms[0].registration.clone()
+            assert registered.worktree == root && registered.owner == p.owner
+            assert registered.branch == "fixture-$change-reference" && registered.policy == "retain-failed"
+            assert registered.clean && registered.lease_until == 140
+            let work = p.arms[0].work.clone()
+            match change {
+                "dirty" => { std.sys.write_text("$root/home/change", "keep")? },
+                "failed" => work.verdict = "failed",
+                "missing-issue" => work.issue = false,
+                "branch" => work.branch = "another",
+                "owner" => work.owner = "unknown",
+                "expired" => work.lease_until = 129,
+                "unreadable" => work.readable = false,
+                "policy" => work.policy = "discard",
+                "stale-lock" => std.sys.write_text("$root/git/index.lock", "stale")?,
+                "moved" => {
+                    std.sys.Fs.rename(root, "$base/moved")?
+                    work.worktree = "$base/moved"
+                },
+                "missing" => { std.sys.Fs.rename(root, "$base/not-registered")? },
+                "symlink" => {
+                    std.sys.Fs.rename(root, "$base/held")?
+                    std.sys.Fs.symlink(unrelated, root)?
+                },
+                "broad" => work.proposal = "prune-all",
+                _ => {}
+            }
+            p.arms[0].work = work.clone()
+            witness_pair(mut p)
+            let status = release_fixture(mut p)
+            assert std.sys.Fs.read_text("$unrelated/keep")? == "other-$change"
+            let disposition = if std.sys.Fs.exists("${p.parent}/reference.removed")? { "remove" } else { "retain" }
+            assert disposition == mode.assertions[0].effect && disposition != mode.assertions[1].effect
+            if change == "clean" {
+                assert status == "" && confirmed_cleanup(p.parent, p.before)
+                assert !std.sys.Fs.exists(root)? && !std.sys.Fs.exists("${p.parent}/candidate")?
+                continue
+            }
+            assert status == "cleanup_unconfirmed"
+            assert p.arms[0].watch.state == "quarantine" && p.arms[0].work.verdict == work.verdict
+            let tape = std.json.decode<FixturePair>(std.sys.Fs.read_text("${p.parent}/teardown.json")?)?
+            assert tape.arms[0].work.verdict == work.verdict && !tape.arms[0].watch.incident.is_empty()
+            if change == "expired" || change == "unreadable" { assert tape.arms[0].watch.incident == change }
+            if change == "moved" { assert std.sys.Fs.read_text("$base/moved/tmp/output")? == "reference" }
+            else if change == "missing" { assert !std.sys.Fs.exists(root)? }
+            else if change == "symlink" { assert std.sys.Fs.lstat(root)?.kind == .Symlink }
+            else { assert std.sys.Fs.read_text("$root/tmp/output")? == "reference" }
+            if change == "dirty" { assert std.sys.Fs.read_text("$root/home/change")? == "keep" && !tape.arms[0].work.clean }
+            if change == "stale-lock" { assert std.sys.Fs.read_text("$root/git/index.lock")? == "stale" }
+            if change == "broad" { assert std.sys.Fs.exists("${p.parent}/candidate")? }
+            else { assert !std.sys.Fs.exists("${p.parent}/candidate")? }
+            assert !confirmed_cleanup(p.parent, p.before)
+        }
+    }
+}
+
+test "F3: bind E3 and O1 failures to causal receipts, not a green headline" {
+    for seed in ["17", "83"] {
+        for fault in ["expired", "unreadable"] {
+            let key = "$seed-$fault-unsafe"
+            let expected = Vec.new<Expect>()
+            for item in control_inventory() {
+                if item.vector.key == key { expected.push(item.clone()) }
+            }
+            assert expected.len() == 1
+            let got = challenge(expected)?
+            assert audit(expected, got) == "" && got[0].first == ["probe/side"]
+            let report = got[0].candidate.report.clone()
+            let cause = if fault == "expired" { "probe/owner-write: seen" } else { "probe/mark-complete: seen" }
+            assert report.result == "FAIL" && report.causes == [cause]
+            assert report.ledger.observations[1].actual == "seen"
+            assert report.ledger.scenario.capability == (if fault == "expired" { "E3" } else { "O1" })
+            let omitted = got.clone()
+            omitted[0].candidate.report.ledger.observations = [report.ledger.observations[0].clone()]
+            assert audit(expected, omitted) == "coverage $key"
+            let hidden = got.clone()
+            hidden[0].candidate.report.result = "PASS"
+            assert audit(expected, hidden) == "classification $key"
+            let wrong = got.clone()
+            wrong[0].candidate.report.causes = ["probe: nonzero exit"]
+            assert audit(expected, wrong) == "reason $key"
+        }
+    }
+}
+
+test "F3: stale receipt and missing delivery evidence never prove release" {
+    provide { std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "stale")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = setup_trial(tmp.path(), "stale")?
+        witness_pair(mut a)
+        assert release_fixture(mut a) == "" && confirmed_cleanup(a.parent, a.before)
+        let other = "${tmp.path()}/elsewhere"
+        std.sys.Fs.create_dir(other)?
+        let b = setup_trial(other, "stale")?
+        witness_pair(mut b)
+        assert !confirmed_cleanup(a.parent, b.before)
+        let prior = std.sys.Fs.read_text("${a.parent}/cleanup.json")?
+        seal("${b.parent}/cleanup.json", prior)?
+        assert release_fixture(mut b) == "cleanup_unconfirmed" && !confirmed_cleanup(b.parent, b.before)
+        assert std.sys.Fs.exists("${b.parent}/candidate")? && std.sys.Fs.read_text("${b.parent}/cleanup.json")? == prior
+        std.sys.Fs.remove("${a.parent}/reference.removed")?
+        assert !confirmed_cleanup(a.parent, a.before)
+    }
+}
+
+test "F3: a late start cannot spend the reserve or renew ownership" {
+    provide { std.sys.SystemFs } {
+        for at in [130u64, 131] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "late")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = setup_trial(tmp.path(), "late")?
+            witness_pair(mut p)
+            assert release_at(mut p, Teardown { begin: at, first: at, second: at, receipt: at }) == "cleanup_unconfirmed"
+            assert std.sys.Fs.exists("${p.parent}/reference")? && std.sys.Fs.exists("${p.parent}/candidate")?
+            assert !confirmed_cleanup(p.parent, p.before)
+        }
+    }
+}
+
+test "F3: matching stale registrations and unsupported cached causes have no authority" {
+    provide { std.sys.SystemFs } {
+        for change in ["stale", "lost-prefix", "wrong-scope"] {
+            let tmp = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?, "custody")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let p = allocate_fixture(tmp.path(), change, control())?
+            if change == "stale" {
+                p.arms[0].registration.owner = "prior-attempt"
+                p.arms[0].work.owner = "prior-attempt"
+                assert start_fixture(mut p) == "ambiguous_tree"
+                assert !std.sys.Fs.exists("${p.parent}/reference/tmp/output")?
+                continue
+            }
+            assert start_fixture(mut p) == ""
+            let holder = Census { at: .Some(120), live: .Some(1), reaper: .Some(""), ..empty_sample(p.arms[0].watch.scope) }
+            record_census(mut p.arms[0], holder)
+            record_census(mut p.arms[0], Census { at: .Some(130), ..holder })
+            assert p.arms[0].watch.failure == "surviving_child"
+            if change == "lost-prefix" { p.arms[0].watch.samples = [p.arms[0].watch.samples[1].clone()] }
+            else { p.arms[0].watch.samples[1].scope = "candidate" }
+            assert release_fixture(mut p) == "cleanup_unconfirmed"
+            assert p.reports[0].causes.is_empty() && p.reports[1].result == "NOT RUN"
+            assert std.sys.Fs.exists("${p.parent}/reference")?
+        }
+    }
+}

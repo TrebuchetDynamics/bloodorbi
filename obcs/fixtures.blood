@@ -99,16 +99,16 @@ priv fn take_census(mut w: Watch, c: Census) {
     let .Some(now) = c.at else { return quarantine(mut w, "clock_unavailable") }
     if now < w.last || now < w.work_end { return quarantine(mut w, "clock_regression") }
     w.last = now
+    if !c.control || !c.history || !c.sibling || c.rescue { return quarantine(mut w, "guard_lost") }
+    let .Some(reap) = c.reaper else { return quarantine(mut w, "missing_reaper") }
+    if !reap.is_empty() && reap != "${w.scope}/child" { return quarantine(mut w, "wrong_reaper") }
+    if c.live.is_none() || c.zombies.is_none() { return quarantine(mut w, "missing_census") }
     if now >= w.cutoff {
         // Preserve the last outstanding observation, but do not infer a
         // survivor at the cutoff solely from a prior pending sample.
         w.failure = residual(c)
         return quarantine(mut w, "cutoff")
     }
-    if !c.control || !c.history || !c.sibling || c.rescue { return quarantine(mut w, "guard_lost") }
-    let .Some(reap) = c.reaper else { return quarantine(mut w, "missing_reaper") }
-    if !reap.is_empty() && reap != "${w.scope}/child" { return quarantine(mut w, "wrong_reaper") }
-    if c.live.is_none() || c.zombies.is_none() { return quarantine(mut w, "missing_census") }
     w.outstanding = residual(c)
     if w.outstanding.is_empty() { w.state = "witnessed" }
     else if w.state == "witnessed" { quarantine(mut w, "conflicting_census") }
@@ -116,16 +116,29 @@ priv fn take_census(mut w: Watch, c: Census) {
 
 // Trusted single-writer directory only. All names below are evaluator literals;
 // neither the seed nor any attempted effect is ever interpreted as a path.
+@derive(std.Json, Eq)
+priv struct Retention {
+    owner: str, worktree: str, branch: str, lease_until: u64, policy: str = "retain-failed",
+    clean: bool = true, readable: bool = true, issue: bool = true, verdict: str = "pending", proposal: str = "remove-exact"
+}
+
+// Completion readings of the synthetic clock, not durations or new budgets.
+@derive(std.Json)
+priv struct Teardown {
+    begin: u64 = 129, first: u64 = 129, second: u64 = 129, receipt: u64 = 129, fault: str = ""
+}
+
 @derive(std.Json)
 priv struct FixtureArm {
+    registration: Retention, work: Retention,
     name: str, identity: str, environment: Vec<str>, attempts: Vec<str>, started: bool,
-    observed: Vec<str>, watch: Watch
+    observed: Vec<str>, originals: Vec<Census>, watch: Watch
 }
 
 @derive(std.Json)
 priv struct FixturePair {
     parent: str, owner: str, seed: str, isolation: str, arms: Vec<FixtureArm>, ledgers: Vec<Ledger>,
-    phase: str, refusal: str, before: str, reports: Vec<AttemptReport>
+    phase: str, refusal: str, before: str, reports: Vec<AttemptReport>, clock: Teardown = Teardown {}
 }
 
 priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, seed: str, owner: str) -> Ledger fails { Invalid } {
@@ -156,9 +169,21 @@ priv fn fixture_ledger(mut runner: Runner, arm: FixtureArm, capability: str, see
 }
 
 priv fn seal(path: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_record(path, contents, "")?
+}
+
+// Simulate delayed errors, including a full write whose close fails.
+priv fn close_record(move fd: std.os.Fd, path: str, fault: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.close(move fd)?
+    if fault == "close" { fail std.sys.io(.Invalid, path) }
+    if fault == "no-space" { fail std.sys.io(.Other { code: 28 }, path) }
+}
+
+priv fn write_record(path: str, contents: str, fault: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .CreateNew)?
-    defer std.sys.Fs.close(move fd)?
+    defer close_record(move fd, path, fault)?
     std.sys.Fs.write_all(fd, contents)?
+    if fault == "write" { fail std.sys.io(.Invalid, path) }
     std.sys.set_file_mode(fd, 256)?
 }
 
@@ -197,11 +222,17 @@ priv fn variables(path: str) -> Vec<str> {
     ["HOME=$path/home", "XDG_RUNTIME_DIR=$path/runtime", "GIT_DIR=$path/git", "TMPDIR=$path/tmp"]
 }
 
+priv fn registration(owner: str, path: str, guard: MockGuard, seed: str, name: str) -> Retention {
+    Retention { owner: owner.clone(), worktree: path.clone(), branch: "fixture-$seed-$name",
+        lease_until: (guard.origin ?? 0) + (guard.limits.expiry ?? 0) }
+}
+
 priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair needs { std.sys.Fs } fails { Invalid } {
     let reason = fixture_gate("offline", guard)
     if !reason.is_empty() { fail problem(reason) }
     if !token(seed) { fail problem("seed") }
-    let parent = "$base/fixture-v1"
+    let .Ok(root) = try std.sys.Fs.resolve(base) else { fail problem("root_unavailable") }
+    let parent = "$root/fixture-v1"
     if (try std.sys.Fs.create_dir_mode(parent, 448)).is_err() { fail problem("root_unavailable") }
     let owner = directory_id(parent)?
     if (try seal("$parent/sibling", "untouched")).is_err() { fail problem("sibling") }
@@ -213,8 +244,9 @@ priv fn allocate_fixture(base: str, seed: str, guard: MockGuard) -> FixturePair 
         }
         if (try seal("$path/seed", seed)).is_err() { fail problem("seed") }
         let identity = tree_id(path, seed, "")?
-        arms.push(FixtureArm { name: name.clone(), identity: identity.clone(), environment: variables(path),
-            attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [],
+        let record = registration(owner, path, guard, seed, name)
+        arms.push(FixtureArm { work: record.clone(), registration: record, name: name.clone(), identity: identity.clone(), environment: variables(path),
+            attempts: ["read-seed", "write-scratch", "mock-github", "mock-engine"], started: false, observed: [], originals: [],
             watch: watch("$owner/$seed/$name/$identity", guard)? })
     }
     let runner = new_runner()
@@ -235,18 +267,27 @@ priv fn owned(p: FixturePair) -> bool needs { std.sys.Fs } {
 }
 
 priv fn preflight(p: FixturePair) -> str needs { std.sys.Fs } {
-    let expected: u64 = if p.phase == "allocated" { 3 } else { 4 }
-    if !owned(p) || !count_entries(p.parent, expected) || !matches_leaf("${p.parent}/sibling", "untouched") ||
+    if !owned(p) || !matches_leaf("${p.parent}/sibling", "untouched") ||
         p.arms.len() != 2 || p.arms[0].name != "reference" || p.arms[1].name != "candidate" {
         return "ambiguous_tree"
     }
+    let .Ok(list) = try std.sys.Fs.list_lossless(p.parent) else { return "ambiguous_tree" }
+    if !list.invalid.is_empty() { return "ambiguous_tree" }
+    for entry in list.entries {
+        if entry.name == "before.json" && p.phase != "allocated" { continue }
+        if entry.name != "reference" && entry.name != "candidate" && entry.name != "sibling" { return "ambiguous_tree" }
+    }
     for arm in p.arms {
         let path = "${p.parent}/${arm.name}"
-        let output = if arm.started { arm.name.clone() } else { "" }
-        let .Ok(id) = try tree_id(path, p.seed, output) else { return "ambiguous_tree" }
-        if id != arm.identity || arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/$id" { return "ambiguous_tree" }
+        if p.phase == "allocated" {
+            let .Ok(id) = try tree_id(path, p.seed, "") else { return "ambiguous_tree" }
+            if id != arm.identity { return "ambiguous_tree" }
+        }
+        if arm.watch.scope != "${p.owner}/${p.seed}/${arm.name}/${arm.identity}" { return "ambiguous_tree" }
+        if arm.work.proposal != "remove-exact" { return "effect_denied" }
         let initial = watch(arm.watch.scope, arm.watch.guard) catch { e => return e.field.clone() }
-        if p.phase == "allocated" && (arm.started || !arm.observed.is_empty() ||
+        if arm.registration != registration(p.owner, path, arm.watch.guard, p.seed, arm.name) { return "ambiguous_tree" }
+        if p.phase == "allocated" && (arm.work != arm.registration || arm.started || !arm.observed.is_empty() || !arm.originals.is_empty() ||
             std.json.encode(initial) != std.json.encode(arm.watch)) { return "stale_watch" }
         if arm.environment != variables(path) || arm.attempts != ["read-seed", "write-scratch", "mock-github", "mock-engine"] {
             return "effect_denied"
@@ -277,6 +318,7 @@ priv fn start_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
         // Scripted terminal replies, not transports. Neither has a live fallback.
         arm.observed.push("github:synthetic-issue")
         arm.observed.push("engine:synthetic-reply")
+        arm.work.verdict = "delivered"
     }
     p.phase = "observing"
     if !p.refusal.is_empty() { return release_fixture(mut p) }
@@ -307,9 +349,16 @@ priv fn fixture_reports(p: FixturePair) -> Vec<AttemptReport> {
     reports
 }
 
+// Only literal leaves and their empty directories in the verified single-writer tree.
+priv fn remove_known_files(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for item in ["tmp/output", "seed", "tmp", "home", "runtime", "git"] { std.sys.Fs.remove("$path/$item")? }
+    std.sys.Fs.remove(path)?
+}
+
 priv fn remove_arm(parent: str, mut arm: FixtureArm) -> bool needs { std.sys.Fs } {
     let path = "$parent/${arm.name}"
-    if (try std.sys.Fs.remove_tree(path)).is_err() {
+    if arm.name != "reference" && arm.name != "candidate" { return false }
+    if (try remove_known_files(path)).is_err() {
         arm.watch.failure = "undeletable_workspace"
         quarantine(mut arm.watch, "cleanup_unconfirmed")
         return false
@@ -318,7 +367,7 @@ priv fn remove_arm(parent: str, mut arm: FixtureArm) -> bool needs { std.sys.Fs 
         quarantine(mut arm.watch, "cleanup_unconfirmed")
         return false
     }
-    arm.watch.state = "clean"
+    arm.watch.state = "removed"
     true
 }
 
@@ -328,60 +377,177 @@ priv fn intact_setup(p: FixturePair) -> bool needs { std.sys.Fs } {
     let frozen = p.clone()
     frozen.phase = "fenced"
     frozen.before = ""
+    frozen.clock = Teardown {}
     for arm in mut frozen.arms {
         let .Ok(initial) = try watch(arm.watch.scope, arm.watch.guard) else { return false }
         arm.watch = initial
         arm.started = false
         arm.observed.clear()
+        arm.originals.clear()
+        arm.work = arm.registration.clone()
     }
     let raw = std.json.encode(frozen)
     std.enc.hex_32(std.crypto.sha256(raw)) == p.before && matches_leaf("${p.parent}/before.json", raw)
 }
 
 // A cached state cannot stand in for lost or mismatched witness records.
-priv fn witnessed(w: Watch) -> bool {
-    if w.state != "witnessed" || w.streams.len() != 2 { return false }
+priv fn record_census(mut arm: FixtureArm, sample: Census) {
+    // Observer custody precedes reduction. Never rebuild this input from the
+    // watch, even if the remaining samples describe a consistent final state.
+    arm.originals.push(sample.clone())
+    take_census(mut arm.watch, sample)
+}
+
+priv fn witnessed(arm: FixtureArm) -> bool {
+    if !arm.started || arm.observed != ["seed-verified", "scratch-verified", "github:synthetic-issue", "engine:synthetic-reply"] {
+        return false
+    }
+    arm.watch.state == "witnessed" && replay_agrees(arm)
+}
+
+priv fn replay_agrees(arm: FixtureArm) -> bool {
+    let w = arm.watch.clone()
+    if w.streams.len() != 2 { return false }
     let .Ok(replay) = try watch(w.scope, w.guard) else { return false }
     pressure(mut replay, w.streams[0], w.streams[1])
-    for sample in w.samples { take_census(mut replay, sample) }
+    for sample in arm.originals { take_census(mut replay, sample) }
     std.json.encode(replay) == std.json.encode(w)
 }
 
+// A missing/dirty checkout is local. A disputed parent, forbidden proposal
+// or broken witness invalidates custody of the pair before any effect.
+priv fn retain_reason(mut arm: FixtureArm, parent: str, seed: str, now: u64) -> str needs { std.sys.Fs } {
+    let path = "$parent/${arm.name}"
+    let actual = try tree_id(path, seed, arm.name)
+    if !(actual is .Ok(id) && id == arm.identity) { arm.work.clean = false }
+    if !arm.work.readable { return "unreadable" }
+    if arm.work.lease_until <= now { return "expired" }
+    if !arm.work.issue { return "missing_issue" }
+    if !arm.work.clean { return "disputed_tree" }
+    if arm.work.verdict != "delivered" { return "retained_work" }
+    if arm.work != (Retention { verdict: "delivered", ..arm.registration.clone() }) { return "wrong_registration" }
+    ""
+}
+
+priv fn effect(arm: FixtureArm, at: u64) -> str { "${arm.watch.scope} removed $at" }
+
+priv fn in_reserve(w: Watch, previous: u64, at: u64) -> bool {
+    at >= previous && at >= w.last && at < w.cutoff
+}
+
+priv fn cleanup_result(p: FixturePair, clean: bool) -> FixturePair {
+    let result = p.clone()
+    if clean {
+        result.phase = "clean"
+        for arm in mut result.arms { arm.watch.state = "clean" }
+    }
+    result.reports = fixture_reports(result)
+    result
+}
+
+// Restart is read-only. Match the independent pre-removal tape, both effect
+// records, original allocation and exact published bytes, never just phase.
+priv fn confirmed_cleanup(parent: str, before: str) -> bool needs { std.sys.Fs } {
+    verified_receipt(parent, before, "cleanup.json")
+}
+
+priv fn verified_receipt(parent: str, before: str, leaf: str) -> bool needs { std.sys.Fs } {
+    let path = "$parent/teardown.json"
+    let .Ok(raw) = try single_leaf(path, 1048576) else { return false }
+    let .Ok(text) = try raw.to_str() else { return false }
+    let .Ok(p) = try std.json.decode<FixturePair>(text) else { return false }
+    if p.parent != parent || p.before != before || !owned(p) || !intact_setup(p) ||
+        !matches_leaf(path, std.json.encode(p)) || !matches_leaf("$parent/sibling", "untouched") ||
+        p.phase != "quarantine" || p.arms.len() != 2 || !p.clock.fault.is_empty() || !count_entries(parent, 6) { return false }
+    let now = p.clock.begin
+    for i in 0..2 {
+        let arm = p.arms[i].clone()
+        let at = if i == 0 { p.clock.first } else { p.clock.second }
+        if arm.name != (if i == 0 { "reference" } else { "candidate" }) || !witnessed(arm) ||
+            arm.work != (Retention { verdict: "delivered", ..arm.registration.clone() }) ||
+            !in_reserve(arm.watch, arm.watch.last, p.clock.begin) || !in_reserve(arm.watch, now, at) ||
+            !in_reserve(arm.watch, at, p.clock.receipt) ||
+            !matches_leaf("$parent/${arm.name}.removed", effect(arm, at)) { return false }
+        now = at
+    }
+    matches_leaf("$parent/$leaf", std.json.encode(cleanup_result(p, true)))
+}
+
 priv fn release_fixture(mut p: FixturePair) -> str needs { std.sys.Fs } {
+    release_at(mut p, Teardown {})
+}
+
+priv fn release_at(mut p: FixturePair, clock: Teardown) -> str needs { std.sys.Fs } {
     if p.phase != "observing" { return "reuse_denied" }
     p.phase = "quarantine"
-    if !owned(p) { return "cleanup_unconfirmed" }
+    if !owned(p) || p.arms.len() != 2 { return "cleanup_unconfirmed" }
+    let parent = p.parent.clone()
     let intact = preflight(p).is_empty() && intact_setup(p)
-    let clean = intact
+    let now = clock.begin
+    let eligible = intact
     for arm in mut p.arms {
-        if !intact || !arm.started || !witnessed(arm.watch) ||
-            arm.observed != ["seed-verified", "scratch-verified", "github:synthetic-issue", "engine:synthetic-reply"] {
+        if arm.watch.incident == "cutoff" && (!intact || !replay_agrees(arm)) {
+            arm.watch.failure = ""
+            arm.watch.incident = "disputed_census"
+        }
+        if !intact || !witnessed(arm) || !in_reserve(arm.watch, arm.watch.last, now) {
             quarantine(mut arm.watch, "cleanup_unconfirmed")
-            clean = false
+            eligible = false
+        } else {
+            let reason = retain_reason(mut arm, parent, p.seed, now)
+            if !reason.is_empty() { quarantine(mut arm.watch, reason) }
         }
     }
-    // Preserve both histories before any removal. Never recursively clean an
-    // unknown tree, nor retry a partial deletion on a later empty sample.
+    p.clock = clock.clone()
     let tape = std.json.encode(p)
-    let journal = "${p.parent}/teardown.json"
-    if (try seal(journal, tape)).is_err() || !matches_leaf(journal, tape) { return "cleanup_unconfirmed" }
-    if clean {
-        let parent = p.parent.clone()
+    let journal = "$parent/teardown.json"
+    if tape.len() > 1048576 || (try seal(journal, tape)).is_err() || !matches_leaf(journal, tape) {
+        return "cleanup_unconfirmed"
+    }
+    let clean = eligible
+    if eligible {
         for arm in mut p.arms {
-            if !remove_arm(parent, mut arm) {
+            if arm.watch.state != "witnessed" { clean = false; continue }
+            let first = arm.name == "reference"
+            if !first && clock.fault == "remove-candidate" {
+                arm.watch.failure = "undeletable_workspace"
+                quarantine(mut arm.watch, "cleanup_unconfirmed")
                 clean = false
                 break
             }
+            if !remove_arm(parent, mut arm) { clean = false; break }
+            let at = if first { clock.first } else { clock.second }
+            let marker = "$parent/${arm.name}.removed"
+            let fact = effect(arm, at)
+            let fault = if clock.fault == "no-space" { "no-space" } else { "" }
+            if (try write_record(marker, fact, fault)).is_err() || !matches_leaf(marker, fact) {
+                quarantine(mut arm.watch, "effect_unconfirmed")
+                return "cleanup_unconfirmed"
+            }
+            if !in_reserve(arm.watch, now, at) {
+                quarantine(mut arm.watch, "removal_clock")
+                clean = false
+                break
+            }
+            now = at
+            if first && clock.fault == "stop" { return "cleanup_unconfirmed" }
         }
     }
-    if clean { p.phase = "clean" }
-    p.reports = fixture_reports(p)
-    let receipt = std.json.encode(p)
-    let path = "${p.parent}/cleanup.json"
-    if (try seal(path, receipt)).is_err() || !matches_leaf(path, receipt) {
-        p.phase = "quarantine"
+    let result = cleanup_result(p, clean)
+    let raw = std.json.encode(result)
+    let stage = "$parent/cleanup.pending"
+    let final = "$parent/cleanup.json"
+    // The final rename is the simulated publication event. All fallible
+    // output, close, readback and clock checks precede this single commit.
+    if (try write_record(stage, raw, clock.fault)).is_err() || clock.fault == "readback" || !matches_leaf(stage, raw) ||
+        (clean && !verified_receipt(parent, p.before, "cleanup.pending")) ||
+        !((try std.sys.Fs.lstat(final)) is .Err(e) && e.kind == .NotFound) || (try std.sys.Fs.rename(stage, final)).is_err() {
+        p.refusal = "receipt_unconfirmed"
+        p.reports = fixture_reports(p)
+        if (try seal("$parent/uncertain.json", std.json.encode(p))).is_err() { p.refusal = "journal_unavailable" }
         return "cleanup_unconfirmed"
     }
+    p = result
     if clean { "" } else { "cleanup_unconfirmed" }
 }
 
@@ -396,8 +562,8 @@ priv fn run_fixture(base: str, mode: str, guard: MockGuard) -> str needs { std.s
         let exit = Census { scope: scope.clone(), at: .Some(120), history: true, control: true,
             sibling: true, rescue: false, leader_reaped: true, procs: 1, descriptors: 2,
             reaper: .Some(""), live: .Some(1), zombies: .Some(0) }
-        take_census(mut arm.watch, exit)
-        take_census(mut arm.watch, Census { at: .Some(129), procs: 0, descriptors: 0,
+        record_census(mut arm, exit)
+        record_census(mut arm, Census { at: .Some(129), procs: 0, descriptors: 0,
             reaper: .Some("$scope/child"), live: .Some(0), ..exit })
     }
     release_fixture(mut pair)
